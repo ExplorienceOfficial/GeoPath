@@ -112,8 +112,30 @@
             </select>
         </div>
 
+        <!-- ŞERİT SAYISI -->
+        <div class="tb-season" id="lanes-selector" title="Şerit Sayısı">
+            <span class="material-icons-round season-icon" style="color:#06b6d4">add_road</span>
+            <select id="lanes-select" class="styled-select">
+                <option value="1">1 Şerit</option>
+                <option value="2" selected>2 Şerit</option>
+                <option value="4">4 Şerit</option>
+                <option value="6">6 Şerit</option>
+                <option value="8">8 Şerit</option>
+            </select>
+        </div>
+
+        <!-- EĞİM SINIRI -->
+        <div class="tb-param" id="slope-limit-selector" title="Maksimum İzin Verilen Eğim (%)">
+            <span class="material-icons-round" style="color:#f97316;font-size:16px;flex-shrink:0">trending_up</span>
+            <span class="tb-param-label">Eğim Max</span>
+            <input id="slope-limit-input" type="number" class="tb-param-input"
+                   value="8" min="3" max="20" step="1" title="Maks eğim sınırı (%)">
+            <span class="tb-param-unit">%</span>
+        </div>
+
         <button id="analyze-btn" disabled><span class="material-icons-round">insights</span><span data-i18n="analyze">Analiz Et</span></button>
         <button id="clear-btn" class="tb-ghost hidden"><span class="material-icons-round">close</span></button>
+
         <div class="tb-spacer"></div>
 
         <!-- HAVA DURUMU WİDGET -->
@@ -124,7 +146,7 @@
         <!-- ARAÇ BUTONLARI -->
         <button class="tb-icon-btn" id="btn-export-pdf" title="PDF Dışa Aktar" onclick="exportPDF()">
             <span class="material-icons-round">picture_as_pdf</span></button>
-        <button class="tb-icon-btn" id="btn-save" title="Projeyi Kaydet (Ctrl+S)" onclick="saveCurrentProject()">
+        <button class="tb-icon-btn" id="btn-save" title="Projeyi Kaydet — .geopath / .kmz / .dwg (Ctrl+S)">
             <span class="material-icons-round">save</span></button>
         <button class="tb-icon-btn" id="btn-lang" title="Dil Değiştir" onclick="toggleLanguage()" style="font-weight:700;font-size:12px;width:auto;padding:0 8px;gap:4px;">
             <span class="material-icons-round" style="font-size:16px;">language</span><span id="lang-flag">TR</span></button>

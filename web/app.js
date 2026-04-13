@@ -519,9 +519,11 @@ anaBtn.addEventListener('click', async () => {
     const wpCoords = waypoints.filter(wp => wp.coords).map(wp => wp.coords);
     const season = seasonSelect ? seasonSelect.value : 'auto';
     const profile = document.getElementById('profile-select')?.value || 'balanced';
+    const lanes = parseInt(document.getElementById('lanes-select')?.value || '2');
+    const slopeLimit = parseFloat(document.getElementById('slope-limit-input')?.value || '8');
 
     try {
-        const r = await eel.run_analysis(startCoords, endCoords, wpCoords, season, profile)();
+        const r = await eel.run_analysis(startCoords, endCoords, wpCoords, season, profile, lanes, slopeLimit)();
 
         // Loading overlay'i kaldır
         const lo = document.getElementById('analysis-loading');
@@ -575,6 +577,8 @@ anaBtn.addEventListener('click', async () => {
             window._lastStart = startCoords;
             window._lastEnd = endCoords;
             window._lastWaypoints = wpCoords;
+            window._lastLanes = lanes;
+            window._lastSlopeLimit = slopeLimit;
 
             clrBtn.classList.remove('hidden');
             toast('Analiz tamamlandı!', 'ok');
@@ -978,3 +982,79 @@ function renderSourcesPanel(dataSources) {
     html += '</div>';
     body.innerHTML = html;
 }
+
+// ═══════════════════════════════════════════
+// CUSTOM PREMIUM DROPDOWNS
+// ═══════════════════════════════════════════
+function initCustomSelects() {
+    const selects = document.querySelectorAll('.tb-season > select.styled-select');
+    
+    selects.forEach(select => {
+        // Create custom wrapper
+        const wrapper = select.parentElement;
+        
+        // Find existing icon if any
+        const icon = wrapper.querySelector('.season-icon');
+        
+        // Create trigger
+        const trigger = document.createElement('div');
+        trigger.className = 'cs-trigger';
+        
+        const label = document.createElement('span');
+        label.className = 'label';
+        
+        const chevron = document.createElement('span');
+        chevron.className = 'material-icons-round chevron';
+        chevron.textContent = 'expand_more';
+        
+        // Build initial trigger content
+        selectedOpt = select.options[select.selectedIndex];
+        label.textContent = selectedOpt ? selectedOpt.text : 'Seçiniz';
+        
+        trigger.appendChild(label);
+        trigger.appendChild(chevron);
+        
+        // Create menu
+        const menu = document.createElement('div');
+        menu.className = 'cs-menu';
+        
+        // Populate options
+        Array.from(select.options).forEach((opt, idx) => {
+            const optDiv = document.createElement('div');
+            optDiv.className = 'cs-option';
+            if (opt.selected) optDiv.classList.add('selected');
+            optDiv.textContent = opt.text;
+            
+            optDiv.addEventListener('click', (e) => {
+                e.stopPropagation();
+                // Update native select
+                select.selectedIndex = idx;
+                select.dispatchEvent(new Event('change'));
+                
+                // Update custom UI
+                label.textContent = opt.text;
+                menu.querySelectorAll('.cs-option').forEach(o => o.classList.remove('selected'));
+                optDiv.classList.add('selected');
+                wrapper.classList.remove('active-dd');
+            });
+            menu.appendChild(optDiv);
+        });
+        
+        wrapper.appendChild(trigger);
+        wrapper.appendChild(menu);
+        
+        // Toggle menu
+        trigger.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const isActive = wrapper.classList.contains('active-dd');
+            document.querySelectorAll('.tb-season').forEach(s => s.classList.remove('active-dd'));
+            if (!isActive) wrapper.classList.add('active-dd');
+        });
+    });
+    
+    // Close dropdowns on outside click
+    document.addEventListener('click', () => {
+        document.querySelectorAll('.tb-season').forEach(s => s.classList.remove('active-dd'));
+    });
+}
+document.addEventListener('DOMContentLoaded', initCustomSelects);

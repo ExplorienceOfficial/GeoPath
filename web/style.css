@@ -111,9 +111,133 @@ button{font-family:inherit;cursor:pointer}
 .tb-ghost:hover{background:rgba(248,113,113,.2)}
 .tb-ghost span{font-size:18px}
 .tb-spacer{flex:1}
+
+/* ══ PREMIUM DROPDOWNS ══ */
+.tb-season {
+    position: relative;
+    display: flex;
+    align-items: center;
+    background: var(--inp);
+    border: 1px solid var(--brd);
+    border-radius: 10px;
+    height: 36px;
+    padding: 0;
+    box-sizing: border-box;
+    transition: var(--tr);
+    flex-shrink: 0;
+}
+.tb-season:hover, .tb-season.active-dd {
+    border-color: var(--pri);
+    box-shadow: 0 0 0 3px var(--pris);
+}
+.season-icon {
+    font-size: 16px;
+    color: var(--amber);
+    margin-left: 10px;
+    margin-right: 4px;
+    pointer-events: none;
+    z-index: 2;
+}
+
+/* Hide native selects */
+.styled-select {
+    display: none;
+}
+
+/* Custom Dropdown Trigger */
+.cs-trigger {
+    display: flex;
+    align-items: center;
+    height: 100%;
+    background: transparent;
+    border: none;
+    font-family: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--t1);
+    padding-right: 10px;
+    cursor: pointer;
+    outline: none;
+}
+.cs-trigger span.label {
+    flex: 1;
+    white-space: nowrap;
+}
+.cs-trigger span.chevron {
+    font-size: 18px;
+    color: var(--t3);
+    margin-left: 4px;
+    transition: transform 0.2s ease;
+}
+.tb-season.active-dd .chevron {
+    transform: rotate(180deg);
+}
+
+/* Custom Dropdown Menu */
+.cs-menu {
+    position: absolute;
+    top: calc(100% + 6px);
+    left: 0;
+    min-width: 100%;
+    background: var(--card);
+    border: 1px solid var(--brd);
+    border-radius: 12px;
+    box-shadow: 0 10px 30px rgba(0,0,0,0.15);
+    padding: 6px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    z-index: 1000;
+    opacity: 0;
+    visibility: hidden;
+    transform: translateY(-10px);
+    transition: opacity 0.2s ease, transform 0.2s ease, visibility 0.2s ease;
+    backdrop-filter: blur(16px);
+}
+.dark-theme .cs-menu {
+    box-shadow: 0 10px 30px rgba(0,0,0,0.4);
+}
+.tb-season.active-dd .cs-menu {
+    opacity: 1;
+    visibility: visible;
+    transform: translateY(0);
+}
+
+/* Custom Dropdown Option */
+.cs-option {
+    padding: 8px 12px;
+    border-radius: 8px;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--t2);
+    cursor: pointer;
+    transition: var(--tr);
+    white-space: nowrap;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+.cs-option:hover {
+    background: var(--hov);
+    color: var(--t1);
+}
+.cs-option.selected {
+    background: var(--pris);
+    color: var(--pri);
+    font-weight: 700;
+}
 .tb-icon-btn{width:36px;height:36px;border:none;border-radius:8px;background:transparent;color:var(--t2);display:flex;align-items:center;justify-content:center;transition:var(--tr);flex-shrink:0;cursor:pointer}
 .tb-icon-btn:hover{color:var(--t1);background:var(--inp)}
 .tb-icon-btn span{font-size:18px}
+
+/* EĞİM SINIRI — sayısal parametre girişi */
+.tb-param{display:flex;align-items:center;gap:5px;padding:0 8px;height:36px;background:var(--inp);border:1px solid var(--brd);border-radius:10px;box-sizing:border-box;transition:var(--tr);flex-shrink:0}
+.tb-param:hover,.tb-param:focus-within{border-color:#f97316;box-shadow:0 0 0 3px rgba(249,115,22,.12)}
+.tb-param-label{font-size:10px;font-weight:600;color:var(--t3);white-space:nowrap;letter-spacing:.2px}
+.tb-param-input{width:34px;background:transparent;border:none;outline:none;color:var(--t1);font-size:13px;font-weight:700;font-family:'Inter',sans-serif;text-align:center;-moz-appearance:textfield}
+.tb-param-input::-webkit-outer-spin-button,.tb-param-input::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
+.tb-param-unit{font-size:11px;font-weight:600;color:#f97316}
+
 
 /* SUGS */
 .sugs{position:absolute;top:100%;left:0;right:0;background:var(--fp-bg);border:1px solid var(--brd);border-radius:0 0 var(--r) var(--r);max-height:180px;overflow-y:auto;z-index:200;display:none;box-shadow:0 8px 24px rgba(0,0,0,.15)}
@@ -1625,4 +1749,214 @@ select.styled-select option{background:var(--fp-bg);color:var(--t1);font-size:13
     gap: 12px;
     font-size: 10px;
     color: var(--t3);
+}
+
+/* ═══════════════════════════════════════════════════════════
+   KAYDET DROPDOWN MENÜSÜ — Multi-Format Export
+   .geopath | .kmz (Google Earth) | .dwg (AutoCAD)
+   ═══════════════════════════════════════════════════════════ */
+
+.save-dropdown-wrapper {
+    position: relative;
+    display: inline-flex;
+    flex-shrink: 0;
+}
+
+.save-dropdown {
+    position: absolute;
+    top: calc(100% + 8px);
+    right: 0;
+    width: 280px;
+    background: var(--fp-bg);
+    border: 1px solid var(--brd);
+    border-radius: 14px;
+    box-shadow: 0 16px 48px rgba(0,0,0,0.18), 0 0 0 1px rgba(255,255,255,0.04);
+    backdrop-filter: blur(20px);
+    -webkit-backdrop-filter: blur(20px);
+    z-index: 9999;
+    overflow: hidden;
+    opacity: 0;
+    visibility: hidden;
+    transform: translateY(-6px) scale(0.97);
+    transform-origin: top right;
+    transition: opacity 0.2s ease, visibility 0.2s ease, transform 0.25s cubic-bezier(0.25, 0.8, 0.25, 1);
+    pointer-events: none;
+}
+
+.save-dropdown.open {
+    opacity: 1;
+    visibility: visible;
+    transform: translateY(0) scale(1);
+    pointer-events: auto;
+}
+
+.save-dd-header {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 12px 16px 8px;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.3px;
+    color: var(--t3);
+    text-transform: uppercase;
+    border-bottom: 1px solid var(--brd);
+}
+
+.save-dd-header .material-icons-round {
+    font-size: 16px;
+    color: var(--pri);
+}
+
+.save-dd-item {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 12px 16px;
+    cursor: pointer;
+    transition: all 0.15s ease;
+    position: relative;
+    overflow: hidden;
+}
+
+.save-dd-item::before {
+    content: '';
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    width: 0;
+    transition: width 0.2s ease;
+    border-radius: 0;
+}
+
+.save-dd-item:hover {
+    background: var(--hov);
+}
+
+.save-dd-item:hover::before {
+    width: 3px;
+}
+
+.save-dd-item[data-format="geopath"]:hover::before { background: #8b5cf6; }
+.save-dd-item[data-format="kmz"]:hover::before { background: #34d399; }
+.save-dd-item[data-format="dwg"]:hover::before { background: #f59e0b; }
+.save-dd-item[data-format="all"]:hover::before { background: var(--pri); }
+
+.save-dd-item:active {
+    transform: scale(0.98);
+}
+
+.save-dd-icon {
+    width: 36px;
+    height: 36px;
+    border-radius: 10px;
+    background: var(--inp);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    transition: all 0.2s;
+}
+
+.save-dd-item:hover .save-dd-icon {
+    transform: scale(1.08);
+}
+
+.save-dd-icon .material-icons-round {
+    font-size: 20px;
+}
+
+.save-dd-info {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.save-dd-title {
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--t1);
+    font-family: 'Courier New', monospace;
+    letter-spacing: 0.5px;
+}
+
+.save-dd-desc {
+    font-size: 10px;
+    color: var(--t3);
+    font-weight: 500;
+}
+
+.save-dd-badge {
+    font-size: 8px;
+    font-weight: 700;
+    letter-spacing: 0.5px;
+    text-transform: uppercase;
+    padding: 3px 8px;
+    border-radius: 6px;
+    flex-shrink: 0;
+}
+
+.badge-primary {
+    background: rgba(139, 92, 246, 0.12);
+    color: #8b5cf6;
+}
+
+.badge-earth {
+    background: rgba(52, 211, 153, 0.12);
+    color: #059669;
+}
+
+.badge-cad {
+    background: rgba(245, 158, 11, 0.12);
+    color: #d97706;
+}
+
+.save-dd-divider {
+    height: 1px;
+    background: var(--brd);
+    margin: 4px 12px;
+}
+
+.save-dd-all {
+    border-top: none;
+}
+
+.save-dd-all .save-dd-icon {
+    background: linear-gradient(135deg, rgba(14,165,233,0.12), rgba(59,130,246,0.08));
+}
+
+.save-dd-all:hover .save-dd-icon {
+    background: linear-gradient(135deg, rgba(14,165,233,0.2), rgba(59,130,246,0.15));
+}
+
+/* Animasyon: Dropdown açılırken item'lar sırayla belirir */
+.save-dropdown.open .save-dd-item:nth-child(2) { animation: saveDDItemIn 0.2s ease 0.03s both; }
+.save-dropdown.open .save-dd-item:nth-child(3) { animation: saveDDItemIn 0.2s ease 0.06s both; }
+.save-dropdown.open .save-dd-item:nth-child(4) { animation: saveDDItemIn 0.2s ease 0.09s both; }
+.save-dropdown.open .save-dd-divider { animation: saveDDItemIn 0.2s ease 0.12s both; }
+.save-dropdown.open .save-dd-item:nth-child(6) { animation: saveDDItemIn 0.2s ease 0.15s both; }
+
+@keyframes saveDDItemIn {
+    from {
+        opacity: 0;
+        transform: translateX(-8px);
+    }
+    to {
+        opacity: 1;
+        transform: translateX(0);
+    }
+}
+
+/* Save buton aktif durumu (dropdown açıkken) */
+.save-dropdown-wrapper .tb-icon-btn {
+    position: relative;
+}
+
+.save-dropdown.open ~ .tb-icon-btn,
+.save-dropdown-wrapper:has(.save-dropdown.open) > .tb-icon-btn {
+    color: var(--pri) !important;
+    background: var(--pris) !important;
 }

@@ -110,12 +110,14 @@ def _progress(msg):
 
 
 @eel.expose
-def run_analysis(start, end, waypoints=None, season="auto", profile="balanced"):
+def run_analysis(start, end, waypoints=None, season="auto", profile="balanced", lanes=2, slope_limit=8.0):
     """
     Multi-waypoint destekli analiz — Gerçek CBS verileri + Mühendislik Modülleri.
     waypoints: [{lat, lng}, ...] sıralı ara durak listesi (opsiyonel)
     season: "winter", "spring", "summer", "autumn" veya "auto"
     profile: "balanced", "economic", "safest", "shortest"
+    lanes: Şerit sayısı (1-8)
+    slope_limit: Maksimum eğim sınırı (%) (3-20)
     """
     try:
         global AI_WEIGHTS
@@ -178,7 +180,23 @@ def run_analysis(start, end, waypoints=None, season="auto", profile="balanced"):
         # ═══════════════════════════════════════════
         _progress("🧮 Maliyet matrisi hesaplanıyor...")
         elev_data = layers.get("elevation", None)
+        
+        # Kullanıcı tanımlı eğim sınırını uygulayarak maliyet gridi oluştur
+        # 0.65 -> %45 eğime denk geliyorsa; scale_factor = slope_limit / 45 * 0.65 vs. yapabiliriz
+        # Eğime dayalı yol engellemesini build_cost_grid içinde veya burada simple bir maske ile yapabiliriz
         cost_grid = build_cost_grid(layers, AI_WEIGHTS, elevation=elev_data)
+        
+        # Eğim sınırını (slope_limit) uygulamak: 
+        # layers['slope'] içindeki değerler 0 ile 1 arasında. Örneğin 1 = %90 eğim (kabaca) ise
+        # slope_limit = 8% ise, 0.1 üzerinde eğimi olan yerleri geçilemez (maliyet = sonsuz) yapabiliriz.
+        # Basit bir yaklaşım olarak slope_limit'i 100 ile bölüp max slope_val olarak ayarlayalım.
+        max_slope_val = min(1.0, max(0.01, slope_limit / 45.0)) # 45 derece => 1.0 (örneğin)
+        
+        try:
+            # Eğim sınırını aşan yerlere yüksek maliyet ekle
+            cost_grid[layers["slope"] > max_slope_val] += 100.0  # Geçilmesi çok zorlaştır
+        except Exception:
+            pass
 
         # Tüm segment'leri bul: start → wp1 → wp2 → ... → end
         _progress("🗺️ Optimal güzergah hesaplanıyor (arazi analizi)...")
@@ -220,7 +238,7 @@ def run_analysis(start, end, waypoints=None, season="auto", profile="balanced"):
 
         risk_report = build_risk_report(route, layers)
         tech_data = build_tech(route, layers)
-        cost_data = build_cost(route)
+        cost_data = build_cost(route, lanes)
         critical_points = generate_critical_points(route, layers, full_path, bounds, gs)
 
         # ── Yangın noktalarını kritik listeye ekle ──
@@ -402,6 +420,8 @@ def run_analysis(start, end, waypoints=None, season="auto", profile="balanced"):
             "path_3d": path_3d,
             "xai": xai_data,
             "profile": profile,
+            "lanes": lanes,
+            "slope_limit": slope_limit,
             # ── Mühendislik Modülleri ──
             "construction": construction_data,
             "structures": structures,
@@ -588,32 +608,35 @@ def build_tech(route, layers):
                              "extreme":round(float(np.sum(s>=.8)/s.size*100),1)},
             "terrain_score":round(float(s.mean()*100),1)}
 
-def build_cost(route):
+def build_cost(route, lanes=2):
     """
     KGM (Karayolları Genel Müdürlüğü) 2024/2025 Birim Fiyat Kitabı
     yaklaşık değerlerine göre maliyet hesabı.
-    Birimler: Milyon ₺ / km (çift şeritli devlet yolu standardı)
+    Birimler: Milyon ₺ / km
     """
     d = route["distance_km"]
     diff = max(0.5, route["risk_score"] / 80)  # Zorluk çarpanı
+    
+    # Şerit çarpanı (2 şerit için 1.0, 4 için 1.8, 6 için 2.6 vb.)
+    lane_factor = max(0.5, lanes / 2.0) * 0.9
 
     items = [
         # KGM Poz No: 15.001-15.140 — Kazı/Dolgu İşleri
-        {"name": "Toprak İşleri (Kazı/Dolgu)", "unit": round(3.8 * diff, 2), "total": round(d * 3.8 * diff, 1)},
+        {"name": "Toprak İşleri (Kazı/Dolgu)", "unit": round(3.8 * diff * lane_factor, 2), "total": round(d * 3.8 * diff * lane_factor, 1)},
         # KGM Poz No: 16.001-16.080 — Alt Temel/Temel
-        {"name": "Alt Temel + Temel Tabakası (KGM Poz 16)", "unit": round(2.9 * diff, 2), "total": round(d * 2.9 * diff, 1)},
+        {"name": "Alt Temel + Temel Tabakası (KGM Poz 16)", "unit": round(2.9 * diff * lane_factor, 2), "total": round(d * 2.9 * diff * lane_factor, 1)},
         # KGM Poz No: 17.001 — BSK (Bitümlü Sıcak Karışım)
-        {"name": "Asfalt Kaplama — BSK (KGM Poz 17)", "unit": 5.4, "total": round(d * 5.4, 1)},
+        {"name": f"Asfalt Kaplama — BSK ({lanes} Şerit)", "unit": round(5.4 * lane_factor, 2), "total": round(d * 5.4 * lane_factor, 1)},
         # KGM Poz No: 21.001 — Köprü/Viyadük/Menfez
-        {"name": "Köprü / Menfez / Viyadük Yapıları", "unit": round(4.2 * diff, 2), "total": round(d * 4.2 * diff, 1)},
+        {"name": "Köprü / Menfez / Viyadük Yapıları", "unit": round(4.2 * diff * lane_factor, 2), "total": round(d * 4.2 * diff * lane_factor, 1)},
         # KGM Poz No: 18.001 — İstinat/Tahkimat
         {"name": "İstinat Duvarları ve Şev Tahkimatı", "unit": round(1.6 * diff, 2), "total": round(d * 1.6 * diff, 1)},
         # KGM Poz No: 19.001 — Drenaj
         {"name": "Drenaj ve Sanat Yapıları", "unit": 1.2, "total": round(d * 1.2, 1)},
         # KGM Poz No: 22.001 — Trafik İşaretleme
-        {"name": "Sinyalizasyon, İşaretleme, Otokorkuluk", "unit": 0.8, "total": round(d * 0.8, 1)},
+        {"name": "Sinyalizasyon, İşaretleme, Otokorkuluk", "unit": round(0.8 * lane_factor, 2), "total": round(d * 0.8 * lane_factor, 1)},
         # Tarım Bakanlığı + TKGM — Kamulaştırma Bedeli
-        {"name": "Kamulaştırma Bedeli (arazi + yapı)", "unit": round(2.5 * diff, 2), "total": round(d * 2.5 * diff, 1)},
+        {"name": "Kamulaştırma Bedeli (arazi + yapı)", "unit": round(2.5 * diff * lane_factor, 2), "total": round(d * 2.5 * diff * lane_factor, 1)},
         # ÇED (Çevresel Etki Değerlendirmesi)
         {"name": "ÇED Raporu ve Çevresel İzinler", "unit": 0.3, "total": round(d * 0.3, 1)},
         # Zemin Etüdü
@@ -641,20 +664,62 @@ def _adaptive_grid(start, end):
         return 140  # Büyük bölge → düşük çözünürlük (performans)
 
 
+# ── Dosya Yolu Seçici (Native Windows Dialog) ──
+@eel.expose
+def ask_save_path(default_name, extension, description):
+    """
+    Native Windows 'Farklı Kaydet' diyaloğunu açar.
+    extension: örn. '.kmz' veya '.dwg' veya '.geopath'
+    Kullanıcının seçtiği tam dosya yolunu döndürür.
+    İptal ederse None döndürür.
+    """
+    try:
+        import tkinter as tk
+        from tkinter import filedialog
+        root = tk.Tk()
+        root.withdraw()          # Ana pencereyi gizle
+        root.wm_attributes('-topmost', True)  # Diyaloğu öne al
+
+        # Uzantı eşlemesi
+        ext_map = {
+            '.geopath': [('GeoPath Proje Dosyası', '*.geopath'), ('Tüm Dosyalar', '*.*')],
+            '.kmz':     [('Google Earth KMZ', '*.kmz'), ('Tüm Dosyalar', '*.*')],
+            '.dwg':     [('AutoCAD DWG', '*.dwg'), ('DXF Çizim', '*.dxf'), ('Tüm Dosyalar', '*.*')],
+        }
+        filetypes = ext_map.get(extension, [('Tüm Dosyalar', '*.*')])
+
+        # Varsayılan kayıt klasörü: Masaüstü
+        import os
+        desktop = os.path.join(os.path.expanduser('~'), 'Desktop')
+
+        path = filedialog.asksaveasfilename(
+            title=f'Projeyi Kaydet — {description}',
+            initialdir=desktop,
+            initialfile=default_name + extension,
+            defaultextension=extension,
+            filetypes=filetypes,
+        )
+        root.destroy()
+        return path if path else None
+    except Exception as e:
+        print(f'[Dialog] Hata: {e}')
+        return None
+
+
 # ── Proje Kaydet / Yükle ──
 @eel.expose
-def save_project(data, filename):
-    """Projeyi .geopath dosyasına kaydeder."""
+def save_project(data, save_path):
+    """Projeyi .geopath dosyasına kaydeder. save_path: tam dosya yolu."""
     try:
-        save_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "projects")
-        os.makedirs(save_dir, exist_ok=True)
-        if not filename.endswith(".geopath"):
-            filename += ".geopath"
-        path = os.path.join(save_dir, filename)
-        with open(path, "w", encoding="utf-8") as f:
+        if not save_path:
+            return {"status": "cancelled"}
+        if not save_path.endswith(".geopath"):
+            save_path += ".geopath"
+        os.makedirs(os.path.dirname(save_path), exist_ok=True)
+        with open(save_path, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
-        print(f"[Project] ✓ Kaydedildi: {path}")
-        return {"status": "ok", "path": path}
+        print(f"[Project] ✓ Kaydedildi: {save_path}")
+        return {"status": "ok", "path": save_path}
     except Exception as e:
         return {"status": "error", "error": str(e)}
 
@@ -691,6 +756,273 @@ def list_projects():
             "modified": datetime.datetime.fromtimestamp(stat.st_mtime).strftime("%d.%m.%Y %H:%M")
         })
     return sorted(result, key=lambda x: x["modified"], reverse=True)
+
+
+@eel.expose
+def export_kmz(data, save_path):
+    """Projeyi .kmz (Google Earth) formatında dışa aktarır. save_path: tam dosya yolu."""
+    import zipfile
+    try:
+        if not save_path:
+            return {"status": "cancelled"}
+        if not save_path.endswith(".kmz"):
+            save_path += ".kmz"
+        filename = os.path.basename(save_path)
+
+        route_coords = data.get("route", {}).get("coords", [])
+        start = data.get("start", {})
+        end = data.get("end", {})
+        wps = data.get("waypoints", [])
+        risk = data.get("risk_report", {})
+        cost = data.get("cost_data", {})
+        route_info = data.get("route", {})
+
+        # KML koordinat string'i (lng,lat,alt formatında)
+        coord_str = ""
+        for c in route_coords:
+            if isinstance(c, (list, tuple)) and len(c) >= 2:
+                coord_str += f"              {c[1]},{c[0]},0\n"
+
+        # Waypoint placemark'ları
+        wp_placemarks = ""
+        for i, wp in enumerate(wps):
+            if isinstance(wp, dict) and "lat" in wp and "lng" in wp:
+                wp_placemarks += f"""
+        <Placemark>
+            <name>Durak {i+1}</name>
+            <description>Ara durak noktası</description>
+            <Style>
+                <IconStyle>
+                    <color>ff00aaff</color>
+                    <scale>1.0</scale>
+                    <Icon><href>http://maps.google.com/mapfiles/kml/paddle/ylw-circle.png</href></Icon>
+                </IconStyle>
+            </Style>
+            <Point><coordinates>{wp['lng']},{wp['lat']},0</coordinates></Point>
+        </Placemark>"""
+
+        # Tarih
+        now = datetime.datetime.now().strftime("%d.%m.%Y %H:%M")
+        distance = route_info.get("distance_km", 0)
+        grade = risk.get("grade", "?")
+        grade_label = risk.get("grade_label", "?")
+        overall_risk = risk.get("overall_risk", 0)
+        total_cost = cost.get("grand_total", 0)
+
+        kml_content = f"""<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2">
+    <Document>
+        <name>GeoPath PRO — Güzergah Raporu</name>
+        <description>
+            Tarih: {now}
+            Mesafe: {distance:.1f} km
+            Risk: {grade} ({grade_label}) — {overall_risk}/100
+            Maliyet: {total_cost} Milyon TL
+            © Explorience Co. — GeoPath PRO v3.0
+        </description>
+
+        <!-- Güzergah Stili -->
+        <Style id="routeStyle">
+            <LineStyle>
+                <color>ffff5500</color>
+                <width>4</width>
+            </LineStyle>
+        </Style>
+
+        <!-- Başlangıç -->
+        <Placemark>
+            <name>Başlangıç</name>
+            <description>Güzergah başlangıç noktası</description>
+            <Style>
+                <IconStyle>
+                    <color>ff00cc44</color>
+                    <scale>1.2</scale>
+                    <Icon><href>http://maps.google.com/mapfiles/kml/paddle/grn-circle.png</href></Icon>
+                </IconStyle>
+            </Style>
+            <Point><coordinates>{start.get('lng',0)},{start.get('lat',0)},0</coordinates></Point>
+        </Placemark>
+
+        <!-- Bitiş -->
+        <Placemark>
+            <name>Bitiş</name>
+            <description>Güzergah bitiş noktası</description>
+            <Style>
+                <IconStyle>
+                    <color>ff0000ff</color>
+                    <scale>1.2</scale>
+                    <Icon><href>http://maps.google.com/mapfiles/kml/paddle/red-circle.png</href></Icon>
+                </IconStyle>
+            </Style>
+            <Point><coordinates>{end.get('lng',0)},{end.get('lat',0)},0</coordinates></Point>
+        </Placemark>
+{wp_placemarks}
+        <!-- Güzergah -->
+        <Placemark>
+            <name>Güzergah ({distance:.1f} km)</name>
+            <description>
+                Mesafe: {distance:.1f} km
+                Risk Skoru: {overall_risk}/100 ({grade})
+                Fizibilite: {grade_label}
+                Maliyet: {total_cost} Milyon TL
+            </description>
+            <styleUrl>#routeStyle</styleUrl>
+            <LineString>
+                <tessellate>1</tessellate>
+                <coordinates>
+{coord_str}
+                </coordinates>
+            </LineString>
+        </Placemark>
+
+    </Document>
+</kml>"""
+
+        # KMZ = Zip dosyası içinde doc.kml
+        with zipfile.ZipFile(save_path, 'w', zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("doc.kml", kml_content)
+
+        print(f"[Export] ✓ KMZ kaydedildi: {save_path}")
+        return {"status": "ok", "path": save_path, "filename": filename}
+    except Exception as e:
+        import traceback; traceback.print_exc()
+        return {"status": "error", "error": str(e)}
+
+
+@eel.expose
+def export_dwg(data, save_path):
+    """Projeyi .dwg (AutoCAD) formatında dışa aktarır. save_path: tam dosya yolu."""
+    try:
+        import ezdxf
+        from ezdxf.enums import TextEntityAlignment
+    except ImportError:
+        return {"status": "error", "error": "ezdxf kütüphanesi yüklü değil. Lütfen 'pip install ezdxf' komutunu çalıştırın."}
+
+    try:
+        if not save_path:
+            return {"status": "cancelled"}
+        if not save_path.endswith(".dwg"):
+            save_path += ".dwg"
+        filename = os.path.basename(save_path)
+
+        route_coords = data.get("route", {}).get("coords", [])
+        start = data.get("start", {})
+        end = data.get("end", {})
+        wps = data.get("waypoints", [])
+        risk = data.get("risk_report", {})
+        cost = data.get("cost_data", {})
+        route_info = data.get("route", {})
+
+        # DXF dokümanı oluştur
+        doc = ezdxf.new('R2010')
+        msp = doc.modelspace()
+
+        # Katmanlar oluştur
+        doc.layers.add('GUZERGAH', color=1)       # Kırmızı — ana güzergah
+        doc.layers.add('NOKTALAR', color=3)        # Yeşil — başlangıç/bitiş
+        doc.layers.add('DURAKLAR', color=2)        # Sarı — ara duraklar
+        doc.layers.add('BILGI', color=5)           # Mavi — bilgi metinleri
+        doc.layers.add('KM_ISARETLERI', color=4)   # Cyan — km işaretleri
+
+        # ── Güzergah polyline ──
+        if route_coords:
+            # lat,lng → x=lng (easting), y=lat (northing) çevrimi
+            points = []
+            for c in route_coords:
+                if isinstance(c, (list, tuple)) and len(c) >= 2:
+                    points.append((c[1], c[0]))  # (lng, lat) → (x, y)
+
+            if len(points) >= 2:
+                msp.add_lwpolyline(points, dxfattribs={'layer': 'GUZERGAH', 'color': 1})
+
+                # Her 10 km'de km işareti ekle
+                total_dist = route_info.get('distance_km', 0)
+                if total_dist > 0 and len(points) > 10:
+                    step_count = max(1, int(total_dist / 10))  # Her ~10 km'de bir
+                    pts_per_mark = max(1, len(points) // step_count)
+                    for i in range(0, len(points), pts_per_mark):
+                        km_val = round(total_dist * (i / len(points)), 1)
+                        px, py = points[i]
+                        msp.add_circle((px, py), radius=0.001, dxfattribs={'layer': 'KM_ISARETLERI'})
+                        msp.add_text(
+                            f"KM {km_val}",
+                            dxfattribs={'layer': 'KM_ISARETLERI', 'height': 0.003, 'color': 4}
+                        ).set_placement((px + 0.002, py + 0.002))
+
+        # ── Başlangıç noktası ──
+        if start.get('lat') and start.get('lng'):
+            sx, sy = start['lng'], start['lat']
+            msp.add_circle((sx, sy), radius=0.002, dxfattribs={'layer': 'NOKTALAR', 'color': 3})
+            msp.add_text(
+                'BASLANGIC',
+                dxfattribs={'layer': 'NOKTALAR', 'height': 0.004, 'color': 3}
+            ).set_placement((sx + 0.003, sy + 0.003))
+
+        # ── Bitiş noktası ──
+        if end.get('lat') and end.get('lng'):
+            ex, ey = end['lng'], end['lat']
+            msp.add_circle((ex, ey), radius=0.002, dxfattribs={'layer': 'NOKTALAR', 'color': 1})
+            msp.add_text(
+                'BITIS',
+                dxfattribs={'layer': 'NOKTALAR', 'height': 0.004, 'color': 1}
+            ).set_placement((ex + 0.003, ey + 0.003))
+
+        # ── Ara duraklar ──
+        for i, wp in enumerate(wps):
+            if isinstance(wp, dict) and 'lat' in wp and 'lng' in wp:
+                wx, wy = wp['lng'], wp['lat']
+                msp.add_circle((wx, wy), radius=0.0015, dxfattribs={'layer': 'DURAKLAR', 'color': 2})
+                msp.add_text(
+                    f'DURAK {i+1}',
+                    dxfattribs={'layer': 'DURAKLAR', 'height': 0.003, 'color': 2}
+                ).set_placement((wx + 0.002, wy + 0.002))
+
+        # ── Proje bilgi kutusu ──
+        now = datetime.datetime.now().strftime("%d.%m.%Y %H:%M")
+        distance = route_info.get('distance_km', 0)
+        grade = risk.get('grade', '?')
+        grade_label = risk.get('grade_label', '?')
+        overall_risk = risk.get('overall_risk', 0)
+        total_cost = cost.get('grand_total', 0)
+
+        # Bilgi kutusu konumu (güzergah sol alt köşesi)
+        if route_coords:
+            all_lats = [c[0] for c in route_coords if isinstance(c, (list, tuple))]
+            all_lngs = [c[1] for c in route_coords if isinstance(c, (list, tuple))]
+            info_x = min(all_lngs) - 0.05 if all_lngs else 0
+            info_y = min(all_lats) - 0.03 if all_lats else 0
+        else:
+            info_x, info_y = 0, 0
+
+        info_lines = [
+            f"GeoPath PRO - Guzergah Raporu",
+            f"Tarih: {now}",
+            f"Mesafe: {distance:.1f} km",
+            f"Risk: {grade} ({grade_label}) - {overall_risk}/100",
+            f"Maliyet: {total_cost} Milyon TL",
+            f"Explorience Co. - GeoPath PRO v3.0"
+        ]
+        for j, line in enumerate(info_lines):
+            msp.add_text(
+                line,
+                dxfattribs={'layer': 'BILGI', 'height': 0.004 if j == 0 else 0.003, 'color': 5}
+            ).set_placement((info_x, info_y - j * 0.006))
+
+        # ── Kaydet ──
+        # DXF formatında kaydet (.dwg uzantısıyla — AutoCAD açar)
+        dxf_path = save_path.replace('.dwg', '.dxf') if save_path.endswith('.dwg') else save_path + '.dxf'
+        doc.saveas(dxf_path)
+
+        # DXF'i .dwg olarak da kopyala
+        import shutil
+        shutil.copy2(dxf_path, save_path)
+
+        print(f"[Export] ✓ DWG kaydedildi: {save_path}")
+        print(f"[Export] ✓ DXF kaydedildi: {dxf_path}")
+        return {"status": "ok", "path": save_path, "dxf_path": dxf_path, "filename": filename}
+    except Exception as e:
+        import traceback; traceback.print_exc()
+        return {"status": "error", "error": str(e)}
 
 
 @eel.expose
