@@ -48,7 +48,7 @@ def _upsample(small, rows, cols):
             small[np.ix_(y1, x1)] * fy * fx)
 
 
-def fetch_elevation(bounds, grid_size, sample_size=18, progress_cb=None):
+def fetch_elevation(bounds, grid_size, sample_size=60, progress_cb=None):
     """
     Bölgenin gerçek yükseklik (DEM) verisini çeker ve eğim haritası üretir.
 

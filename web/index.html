@@ -87,51 +87,6 @@
             <span class="mark-coord" id="coord-end">—</span>
         </div>
 
-        <div class="tb-sep"></div>
-
-        <!-- MEVSİM SEÇİCİ -->
-        <div class="tb-season" id="season-selector">
-            <span class="material-icons-round season-icon">wb_sunny</span>
-            <select id="season-select" class="styled-select" title="Mevsim Seçimi">
-                <option value="auto" data-i18n="season_auto" selected>Otomatik</option>
-                <option value="spring" data-i18n="season_spring">İlkbahar</option>
-                <option value="summer" data-i18n="season_summer">Yaz</option>
-                <option value="autumn" data-i18n="season_autumn">Sonbahar</option>
-                <option value="winter" data-i18n="season_winter">Kış</option>
-            </select>
-        </div>
-
-        <!-- PROFİL SEÇİCİ -->
-        <div class="tb-season" id="profile-selector">
-            <span class="material-icons-round season-icon" style="color:var(--pri)">tune</span>
-            <select id="profile-select" class="styled-select" title="Rota Profili">
-                <option value="balanced" data-i18n="profile_balanced" selected>Dengeli</option>
-                <option value="economic" data-i18n="profile_economic">Ekonomik</option>
-                <option value="safest" data-i18n="profile_safest">En Güvenli</option>
-                <option value="shortest" data-i18n="profile_shortest">En Kısa</option>
-            </select>
-        </div>
-
-        <!-- ŞERİT SAYISI -->
-        <div class="tb-season" id="lanes-selector" title="Şerit Sayısı">
-            <span class="material-icons-round season-icon" style="color:#06b6d4">add_road</span>
-            <select id="lanes-select" class="styled-select">
-                <option value="1">1 Şerit</option>
-                <option value="2" selected>2 Şerit</option>
-                <option value="4">4 Şerit</option>
-                <option value="6">6 Şerit</option>
-                <option value="8">8 Şerit</option>
-            </select>
-        </div>
-
-        <!-- EĞİM SINIRI -->
-        <div class="tb-param" id="slope-limit-selector" title="Maksimum İzin Verilen Eğim (%)">
-            <span class="material-icons-round" style="color:#f97316;font-size:16px;flex-shrink:0">trending_up</span>
-            <span class="tb-param-label">Eğim Max</span>
-            <input id="slope-limit-input" type="number" class="tb-param-input"
-                   value="8" min="3" max="20" step="1" title="Maks eğim sınırı (%)">
-            <span class="tb-param-unit">%</span>
-        </div>
 
         <button id="analyze-btn" disabled><span class="material-icons-round">insights</span><span data-i18n="analyze">Analiz Et</span></button>
         <button id="clear-btn" class="tb-ghost hidden"><span class="material-icons-round">close</span></button>
@@ -148,11 +103,86 @@
             <span class="material-icons-round">picture_as_pdf</span></button>
         <button class="tb-icon-btn" id="btn-save" title="Projeyi Kaydet — .geopath / .kmz / .dwg (Ctrl+S)">
             <span class="material-icons-round">save</span></button>
-        <button class="tb-icon-btn" id="btn-lang" title="Dil Değiştir" onclick="toggleLanguage()" style="font-weight:700;font-size:12px;width:auto;padding:0 8px;gap:4px;">
-            <span class="material-icons-round" style="font-size:16px;">language</span><span id="lang-flag">TR</span></button>
-        <button class="tb-icon-btn" id="theme-btn" title="Tema"><span class="material-icons-round"
-                id="theme-ic">dark_mode</span></button>
+
+        <!-- AYARLAR DROPDOWN -->
+        <div id="settings-wrapper" class="settings-wrapper">
+            <button class="tb-icon-btn settings-trigger" id="settings-btn" title="Ayarlar">
+                <span class="material-icons-round">settings</span>
+            </button>
+            <div class="settings-panel" id="settings-panel">
+                <div class="settings-panel-title">Analiz Ayarları</div>
+
+                <!-- Mevsim -->
+                <div class="settings-item settings-select-item">
+                    <span class="material-icons-round" style="color:#f59e0b">wb_sunny</span>
+                    <div class="settings-item-info">
+                        <span class="settings-item-label">Mevsim</span>
+                    </div>
+                    <select id="season-select" class="settings-select">
+                        <option value="auto" selected>Otomatik</option>
+                        <option value="spring">İlkbahar</option>
+                        <option value="summer">Yaz</option>
+                        <option value="autumn">Sonbahar</option>
+                        <option value="winter">Kış</option>
+                    </select>
+                </div>
+
+                <!-- Rota Profili -->
+                <div class="settings-item settings-select-item">
+                    <span class="material-icons-round" style="color:var(--pri)">tune</span>
+                    <div class="settings-item-info">
+                        <span class="settings-item-label">Rota Profili</span>
+                    </div>
+                    <select id="profile-select" class="settings-select">
+                        <option value="balanced" selected>Dengeli</option>
+                        <option value="economic">Ekonomik</option>
+                        <option value="safest">En Güvenli</option>
+                        <option value="shortest">En Kısa</option>
+                    </select>
+                </div>
+
+                <!-- Yol Sınıfı -->
+                <div class="settings-item settings-select-item">
+                    <span class="material-icons-round" style="color:var(--cyan)">add_road</span>
+                    <div class="settings-item-info">
+                        <span class="settings-item-label">Yol Sınıfı</span>
+                    </div>
+                    <select id="road-class-select" class="settings-select">
+                        <option value="auto" selected>Otomatik</option>
+                        <option value="otoyol">Otoyol</option>
+                        <option value="devlet_yolu_1">Dev. Yolu 1</option>
+                        <option value="devlet_yolu_2">Dev. Yolu 2</option>
+                        <option value="il_yolu">İl Yolu</option>
+                    </select>
+                </div>
+
+                <div class="settings-divider"></div>
+                <div class="settings-panel-title" style="margin-top:4px">Görünüm</div>
+
+                <!-- Tema -->
+                <div class="settings-item" id="settings-theme-btn">
+                    <span class="material-icons-round" id="theme-ic">dark_mode</span>
+                    <div class="settings-item-info">
+                        <span class="settings-item-label">Tema</span>
+                        <span class="settings-item-sub" id="theme-sub-label">Koyu Mod</span>
+                    </div>
+                    <div class="settings-toggle" id="theme-toggle-track">
+                        <div class="settings-toggle-thumb"></div>
+                    </div>
+                </div>
+                <!-- Dil -->
+                <div class="settings-item" id="settings-lang-btn" onclick="toggleLanguage()">
+                    <span class="material-icons-round">language</span>
+                    <div class="settings-item-info">
+                        <span class="settings-item-label">Dil / Language</span>
+                        <span class="settings-item-sub" id="lang-sub-label">Türkçe</span>
+                    </div>
+                    <span id="lang-flag" class="settings-lang-flag">TR</span>
+                </div>
+            </div>
+        </div>
     </header>
+
 
     <!-- WAYPOINTS PANEL (Toolbar altında açılır-kapanır durak listesi) -->
     <div id="waypoints-panel" class="wp-panel hidden">

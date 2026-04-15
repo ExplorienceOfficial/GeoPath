@@ -30,12 +30,20 @@ KGM_BUDGET = {
 INFLATION_TARGETS = {2024: 0.33, 2025: 0.25, 2026: 0.18, 2027: 0.14, 2028: 0.10}
 DEFAULT_DISCOUNT_RATE = 0.08  # % (Reel iskonto oranı)
 
-# Taşıt İşletme Giderleri — KGM referans birim maliyetleri (2024)
-VEHICLE_OPERATING_COSTS = {
-    # TL / araç-km (yol türüne göre)
-    "good_road": {"fuel": 3.8, "tire": 0.4, "maintenance": 0.6, "time_cost": 5.2, "depreciation": 1.1},
-    "fair_road": {"fuel": 4.5, "tire": 0.6, "maintenance": 1.0, "time_cost": 6.5, "depreciation": 1.3},
-    "poor_road": {"fuel": 5.8, "tire": 1.0, "maintenance": 1.8, "time_cost": 8.5, "depreciation": 1.8},
+# AASHTO / Literatür Karayolu Kullanıcı Maliyetleri (TL / araç-km - 2026 Projeksiyonu)
+# %X Yakıt, %Y Zaman, %Z Amortisman dengesini tasarım hızına (Design Speed) ve yol sınıfına göre ayarlar
+AASHTO_USER_COSTS = {
+    # Otoyol (120 km/h) — Aerodinamik drag nedeniyle yakıt tüketimi ortanın hafif üzeri, ancak zaman maliyeti MİNİMUM.
+    "motorway": {"fuel": 6.8, "tire": 0.5, "maintenance": 0.7, "time_cost": 5.0, "depreciation": 1.3}, # 2026 Adjusted
+    
+    # Devlet Yolu (90-110 km/h) — Yakıt sarfiyatı (km başına) optimum noktada, zaman maliyeti makul. (Optimum TİG noktası)
+    "primary": {"fuel": 5.7, "tire": 0.7, "maintenance": 0.8, "time_cost": 7.5, "depreciation": 1.7},
+    
+    # İl Yolu (70 km/h) — Hız kesiciler, dur-kalk, virajlar nedeniyle zaman maliyeti yüksek, yakıt artar.
+    "secondary": {"fuel": 7.5, "tire": 1.0, "maintenance": 1.3, "time_cost": 11.3, "depreciation": 2.2},
+    
+    # Tali Yol / Dağ Geçidi (40-50 km/h) — Vites küçültme, yavaş tırmanma, en yüksek zaman kaybı, en yüksek motor aşınması.
+    "tertiary": {"fuel": 9.6, "tire": 1.7, "maintenance": 2.0, "time_cost": 17.5, "depreciation": 3.0},
 }
 
 
@@ -65,9 +73,9 @@ def calculate_lcca(route, construction_data=None, analysis_period_years=20, disc
     initial_cost = cost_million_tl  # Milyon TL
     
     # ── 2. BAKIM-ONARIM MALİYETLERİ ──
-    # Risk'e göre yıllık bakım maliyeti tahmini (KGM birim fiyatları bazında)
-    annual_routine = distance_km * 0.25  # Rutin bakım: ~250K TL/km/yıl
-    annual_periodic = distance_km * 0.08  # Periyodik bakım: ~80K TL/km/yıl
+    # Risk'e göre yıllık bakım maliyeti tahmini (KGM 2026 birim fiyatları bazında)
+    annual_routine = distance_km * 0.42  # Rutin bakım: ~420K TL/km/yıl
+    annual_periodic = distance_km * 0.13  # Periyodik bakım: ~130K TL/km/yıl
     
     # Risk çarpanı
     risk_factor = 1.0 + (risk_score / 100) * 0.6
@@ -75,11 +83,20 @@ def calculate_lcca(route, construction_data=None, analysis_period_years=20, disc
     annual_periodic *= risk_factor
     
     # Rehabilitasyon maliyetleri (her 7 yılda bir)
-    rehab_cost = distance_km * 3.5  # ~3.5M TL/km (frezleme + BSK)
+    rehab_cost = distance_km * 5.8  # ~5.8M TL/km (2026 birim fiyat)
     
-    # ── 3. TAŞIT İŞLETME GİDERLERİ (TİG) ──
-    road_condition = "good_road" if risk_score < 30 else "fair_road" if risk_score < 60 else "poor_road"
-    voc = VEHICLE_OPERATING_COSTS[road_condition]
+    # ── 3. TAŞIT İŞLETME GİDERLERİ (TİG) — AASHTO MODELİ ──
+    # Rotanın zorluğuna (risk ve eğim) göre potansiyel yol standardı (hız profili) tahmini
+    if risk_score < 25:
+        target_class = "motorway"   # Düz ova, sıfır risk -> Otoyol (Min Zaman Maliyeti)
+    elif risk_score < 50:
+        target_class = "primary"    # Standart devlet yolu (Optimum VOC durumu)
+    elif risk_score < 75:
+        target_class = "secondary"  # Biraz virajlı, engebeli (Yüksek yakıt, düşük hız)
+    else:
+        target_class = "tertiary"   # Dik dağ geçidi (Ağır amortisman ve çok yüksek zaman kaybı)
+        
+    voc = AASHTO_USER_COSTS[target_class]
     avg_aadt = 5000  # Ortalama günlük trafik (varsayılan)
     annual_vkm = avg_aadt * 365 * distance_km  # Yıllık toplam araç-km
     
@@ -229,3 +246,94 @@ def budget_impact_analysis(route, year=2025):
         "maintenance_impact_pct": round(cost / maintenance_budget_m * 100, 3),
         "summary": f"{year} bütçesinin %{round(cost / total_budget_m * 100, 3)}'ine karşılık gelir.",
     }
+
+
+
+def calculate_cell_lcca(grade, is_on_road, is_diagonal, risk_score, cell_size_m, road_class="devlet_yolu_2", strategy_mode="brownfield", aadt=5000, hydro_score=0.0):
+    """
+    KGM / AASHTO Standartlarına göre 1 hücrenin (Milyon TL) Yaşam Döngüsü NBD'si.
+    Bu fonksiyon hem Pathfinder hem de Karar Destek modülleri için TEK DOĞRULUK KAYNAĞIDIR.
+    
+    Maliyet Kalemleri (yapay ceza yoktur):
+      OPEX:  AASHTO VOC — yakıt, lastik, amortisman, zaman (yol sınıfına göre)
+      CAPEX: KGM 2026 Birim Fiyat Cetveli
+        - Rehabilitasyon:     5.8 M₺/km (Poz 04.xxx)
+        - Yeni İnşaat:       40.7 M₺/km (Poz 04.xxx)
+        - Yarma/Dolgu Ek:    18.0 M₺/km (Poz 15.xxx, eğim > %4)
+        - Tünel:            180.0 M₺/km (Poz 18.xxx, eğim > limit)
+        - Köprü/Viyadük:    400.0 M₺/km (Poz 21.xxx, su geçişi)
+      Bakım: KGM Bakım Dairesi 2026 Birim Fiyatları
+        - Rutin:              0.42 M₺/km/yıl
+        - Periyodik:          0.13 M₺/km/yıl
+    """
+    from engine.kgm_standards import ROAD_CLASSES
+    std = ROAD_CLASSES.get(road_class, ROAD_CLASSES["devlet_yolu_2"])
+    grade_limit = std["max_grade_mountain"] / 100.0
+    
+    # cell_size_m zaten pathfinder tarafından (is_diagonal ise sqrt(2)*cell) olarak hesaplanıp geliyor.
+    # Bu yüzden tekrar 1.414 ile çarpmak mesafeyi mükerrer hesaplar.
+    cell_km = (cell_size_m / 1000.0)
+
+    
+    # ══ OPEX: AASHTO TİG (Taşıt İşletme Gideri) ══
+    engineered_grade = min(abs(grade), grade_limit)
+    
+    # Yol sınıfına göre VOC profili
+    voc_profile = "primary"
+    if road_class == "otoyol": voc_profile = "motorway"
+    elif "devlet" in road_class: voc_profile = "primary"
+    elif "il" in road_class: voc_profile = "secondary"
+    
+    voc = AASHTO_USER_COSTS.get(voc_profile, AASHTO_USER_COSTS["primary"])
+    base_voc_tl_per_km = sum(voc.values())
+    
+    # AASHTO eğim-yakıt modeli: %4 üzeri eğimde yakıt tüketimi artar
+    # Kaynak: AASHTO Red Book Table 5-6 (Grade Adjustment Factor)
+    if engineered_grade > 0.04:
+        grade_factor = 1.0 + (engineered_grade - 0.04) * 8.0
+        base_voc_tl_per_km *= grade_factor
+        
+    annual_voc_m = (base_voc_tl_per_km * aadt * 365 * cell_km) / 1e6
+    pv_factor_20y = 9.818  # 20 yıl, %8 reel iskonto
+    opex_npv = annual_voc_m * pv_factor_20y
+    
+    # ══ CAPEX: KGM 2026 Birim Fiyat Cetveli ══
+    if is_on_road and strategy_mode != "greenfield":
+        # ── MEVCUT KORİDOR (Rehabilitasyon) ──
+        # KGM Poz 04.xxx: Üstyapı yenileme birim fiyatı
+        rehab_cost = 5.8  # M₺/km
+        capex_npv = rehab_cost * cell_km
+        
+        # KGM Bakım Dairesi standart bakım maliyetleri
+        annual_maint = (0.42 + 0.13) * cell_km  # Rutin + Periyodik
+        capex_npv += annual_maint * pv_factor_20y
+    else:
+        # ── YENİ GÜZERGAH İNŞAATI ──
+        # KGM Poz 04.xxx: Çift şeritli yol baz birim fiyat
+        base_capex = 40.7 * cell_km
+        
+        # KGM Poz 15.xxx: Eğime bağlı yarma/dolgu ek maliyeti
+        grade_capex = 0.0
+        if abs(grade) > grade_limit:
+            # Eğim sınırı aşıldı → Tünel zorunluluğu
+            # KGM Poz 18.xxx: Tünel inşaat birim fiyatı ~180 M₺/km
+            grade_capex = (180.0 - 40.7) * cell_km
+        elif abs(grade) > 0.04:
+            # Derin yarma/dolgu gerekli
+            # KGM Poz 15.xxx: Ek kübaj birim fiyatı ~18 M₺/km
+            grade_capex = 18.0 * cell_km
+
+        # KGM Poz 21.xxx: Su geçişi → Köprü/Viyadük
+        hydro_capex = 0.0
+        if hydro_score > 0.4:
+            # Köprü/Viyadük birim fiyatı ~400 M₺/km (KGM 2026)
+            hydro_capex = (400.0 - 40.7) * cell_km * hydro_score
+            
+        capex_npv = base_capex + grade_capex + hydro_capex
+        
+        # KGM Bakım Dairesi standart bakım maliyetleri (yeni yol)
+        annual_maint = (0.42 + 0.13) * cell_km
+        capex_npv += annual_maint * pv_factor_20y
+        
+    return capex_npv + opex_npv
+

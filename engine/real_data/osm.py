@@ -37,6 +37,37 @@ def _ll_to_grid(lat, lng, bounds, gs):
     return (max(0, min(gs - 1, y)), max(0, min(gs - 1, x)))
 
 
+def _interpolate_points(points_ll, bounds, gs):
+    """Geometri köşeleri arasındaki boşlukları doğrusal doldurarak sürekli (kesintisiz) bir hat oluşturur."""
+    if not points_ll: return []
+    grid_pts = [_ll_to_grid(lat, lng, bounds, gs) for lat, lng in points_ll]
+    full_pts = []
+    
+    for i in range(len(grid_pts)):
+        if i == 0:
+            full_pts.append(grid_pts[i])
+            continue
+            
+        y1, x1 = grid_pts[i-1]
+        y2, x2 = grid_pts[i]
+        
+        dy, dx = abs(y2 - y1), abs(x2 - x1)
+        steps = int(max(dx, dy))
+        if steps == 0:
+            continue
+            
+        # step = 2 (2 pikselde bir nokta - performans ve süreklilik dengesi)
+        for j in range(1, steps + 1, 2):
+            y = y1 + int((y2 - y1) * (j / steps))
+            x = x1 + int((x2 - x1) * (j / steps))
+            full_pts.append((y, x))
+            
+        if full_pts[-1] != (y2, x2):
+            full_pts.append((y2, x2))
+            
+    return full_pts
+
+
 def _apply_influence(grid, cy, cx, radius=6, intensity=1.0):
     """Bir noktanın etrafına Gaussian etki alanı uygular."""
     gs = grid.shape[0]
@@ -130,8 +161,21 @@ def fetch_osm_features(bounds, grid_size, progress_cb=None):
       way["landuse"="landfill"]({bbox});
       way["leisure"="nature_reserve"]({bbox});
       way["boundary"="protected_area"]({bbox});
+
+      // ━━━ MEVCUT YOL AĞI (Karayolu Hiyerarşisi) ━━━
+      way["highway"="motorway"]({bbox});
+      way["highway"="trunk"]({bbox});
+      way["highway"="primary"]({bbox});
+      way["highway"="secondary"]({bbox});
+      way["highway"="tertiary"]({bbox});
+      way["highway"="motorway_link"]({bbox});
+      way["highway"="trunk_link"]({bbox});
+
+      // ━━━ KÖPRÜ VE TÜNEL YAPILARI ━━━
+      way["bridge"="yes"]["highway"]({bbox});
+      way["tunnel"="yes"]["highway"]({bbox});
     );
-    out center {element_limit};
+    out geom {element_limit};
     """
 
     try:
@@ -164,110 +208,150 @@ def fetch_osm_features(bounds, grid_size, progress_cb=None):
     vegetation = np.zeros((gs, gs), dtype=np.float64)
     landcover = np.zeros((gs, gs), dtype=np.float64)  # CORINE arazi sınıfı
     flood_risk = np.zeros((gs, gs), dtype=np.float64)  # Taşkın riski
+    road_network = np.zeros((gs, gs), dtype=np.float64)  # Mevcut yol ağı
 
     water_count = 0
     settle_count = 0
     veg_count = 0
     farm_count = 0
     protected_count = 0
+    road_count = 0
+    bridge_list = []
+    tunnel_list = []
 
     for elem in elements:
-        # Koordinat bul (node → doğrudan, way/relation → center)
+        tags = elem.get("tags", {})
+        
+        # Geometri noktalarını topla (out geom'dan gelir)
+        points = []
         if elem.get("type") == "node":
-            lat = elem.get("lat")
-            lng = elem.get("lon")
-        else:
-            center = elem.get("center")
-            if not center:
-                continue
-            lat = center.get("lat")
-            lng = center.get("lon")
+            if elem.get("lat") is not None and elem.get("lon") is not None:
+                points.append((elem.get("lat"), elem.get("lon")))
+        elif "geometry" in elem:
+            # way veya relation için tüm noktaları al
+            for pt in elem["geometry"]:
+                if pt.get("lat") is not None and pt.get("lon") is not None:
+                    points.append((pt["lat"], pt["lon"]))
+        elif "center" in elem:
+            # Fallback
+            center = elem["center"]
+            if center.get("lat") is not None and center.get("lon") is not None:
+                points.append((center["lat"], center["lon"]))
 
-        if lat is None or lng is None:
+        if not points:
             continue
 
-        y, x = _ll_to_grid(lat, lng, bounds, gs)
-        tags = elem.get("tags", {})
+        # Ön değerlendirme ve sayaçlar (Eleman başına 1 kere çağrılır)
+        is_water = tags.get("natural") == "water" or "waterway" in tags
+        wtype = tags.get("waterway", "")
+        is_wetland = tags.get("natural") == "wetland"
+        if is_water or is_wetland: water_count += 1
+        
+        is_building = "building" in tags or tags.get("landuse") in ("residential", "commercial", "industrial", "retail")
+        place_type = tags.get("place", "")
+        if is_building or place_type in ("city", "town", "village", "hamlet"): settle_count += 1
+        
+        is_forest = tags.get("landuse") == "forest" or tags.get("natural") == "wood"
+        is_scrub = tags.get("natural") in ("scrub", "grassland", "heath")
+        if is_forest or is_scrub: veg_count += 1
 
-        # ── Su kaynakları → Hidroloji + Taşkın ──
-        if tags.get("natural") == "water" or "waterway" in tags:
-            wtype = tags.get("waterway", "")
-            if wtype in ("river", "canal", "riverbank"):
-                _apply_influence(hydrology, y, x, radius=5, intensity=0.9)
-                # Nehir taşkın ovaları — DSİ tarzı taşkın risk modeli
-                _apply_influence(flood_risk, y, x, radius=10, intensity=0.7)
-            elif wtype in ("stream", "drain", "ditch"):
-                _apply_influence(hydrology, y, x, radius=3, intensity=0.6)
-                _apply_influence(flood_risk, y, x, radius=5, intensity=0.4)
-            else:
-                _apply_influence(hydrology, y, x, radius=7, intensity=0.85)
-                _apply_influence(flood_risk, y, x, radius=8, intensity=0.5)
-            water_count += 1
-
-        # Sulak alan → yüksek taşkın riski
-        if tags.get("natural") == "wetland":
-            _apply_influence(hydrology, y, x, radius=8, intensity=0.95)
-            _apply_influence(flood_risk, y, x, radius=12, intensity=0.9)
-            water_count += 1
-
-        # ── Binalar ve yerleşim → Kamulaştırma katmanı ──
-        if "building" in tags or tags.get("landuse") in ("residential", "commercial", "industrial", "retail"):
-            _apply_influence(settlement, y, x, radius=4, intensity=0.7)
-            settle_count += 1
-        elif tags.get("place") in ("city", "town", "village", "hamlet"):
-            pop_radius = {"city": 20, "town": 12, "village": 6, "hamlet": 3}
-            r = pop_radius.get(tags["place"], 5)
-            _apply_influence(settlement, y, x, radius=r, intensity=0.9)
-            settle_count += 1
-
-        # ── Orman / Doğal bitki → Vejetasyon katmanı ──
-        if tags.get("landuse") == "forest" or tags.get("natural") == "wood":
-            _apply_influence(vegetation, y, x, radius=8, intensity=0.85)
-            veg_count += 1
-        elif tags.get("natural") in ("scrub", "grassland", "heath"):
-            _apply_influence(vegetation, y, x, radius=5, intensity=0.4)
-            veg_count += 1
-
-        # ━━━ CORINE TARIM ARAZİSİ SINIFLANDIRMASI ━━━
         landuse = tags.get("landuse", "")
+        if landuse in ("farmland", "vineyard", "orchard", "meadow", "allotments"): farm_count += 1
 
-        # Tarım alanları (kamulaştırma ve çevresel etki)
-        if landuse == "farmland":
-            _apply_influence(landcover, y, x, radius=7, intensity=0.6)
-            _apply_influence(vegetation, y, x, radius=6, intensity=0.3)
-            farm_count += 1
-        elif landuse == "vineyard":
-            _apply_influence(landcover, y, x, radius=6, intensity=0.75)  # Bağ: yüksek değer
-            _apply_influence(vegetation, y, x, radius=5, intensity=0.35)
-            farm_count += 1
-        elif landuse == "orchard":
-            _apply_influence(landcover, y, x, radius=6, intensity=0.7)  # Meyve bahçesi
-            _apply_influence(vegetation, y, x, radius=5, intensity=0.4)
-            farm_count += 1
-        elif landuse == "meadow":
-            _apply_influence(landcover, y, x, radius=5, intensity=0.4)  # Mera/çayır
-            _apply_influence(vegetation, y, x, radius=4, intensity=0.25)
-            farm_count += 1
-        elif landuse == "allotments":
-            _apply_influence(landcover, y, x, radius=4, intensity=0.5)
-            farm_count += 1
+        is_protected = (tags.get("leisure") == "nature_reserve" or tags.get("boundary") == "protected_area")
+        if is_protected: protected_count += 1
 
-        # Sanayi/maden/çöplük
-        if landuse == "quarry":
-            _apply_influence(settlement, y, x, radius=5, intensity=0.5)
-        elif landuse == "landfill":
-            _apply_influence(settlement, y, x, radius=4, intensity=0.4)
+        highway_type = tags.get("highway", "")
+        highway_grp = 0
+        if highway_type in ("motorway", "trunk", "motorway_link", "trunk_link"):
+            highway_grp = 1
+        elif highway_type in ("primary", "primary_link"):
+            highway_grp = 2
+        elif highway_type in ("secondary", "secondary_link"):
+            highway_grp = 3
+        elif highway_type in ("tertiary", "tertiary_link"):
+            highway_grp = 4
+            
+        if highway_grp > 0: road_count += 1
 
-        # ━━━ KORUMA ALANLARI ━━━
-        if (tags.get("leisure") == "nature_reserve" or
-                tags.get("boundary") == "protected_area"):
-            # Koruma alanı: vejetasyon çok yüksek, geçiş çok maliyetli
-            _apply_influence(vegetation, y, x, radius=12, intensity=0.95)
-            _apply_influence(landcover, y, x, radius=10, intensity=0.9)
-            protected_count += 1
+        if tags.get("bridge") == "yes" and highway_type:
+            bridge_list.append({"lat": points[0][0], "lng": points[0][1], "highway": highway_type})
+        if tags.get("tunnel") == "yes" and highway_type:
+            tunnel_list.append({"lat": points[0][0], "lng": points[0][1], "highway": highway_type})
+
+        # Tüm geometri boyunca araları doldurarak grid üzerine çiz
+        full_grid_points = _interpolate_points(points, bounds, gs)
+
+        for y, x in full_grid_points:
+            # ── Su kaynakları → Hidroloji + Taşkın ──
+            if is_water:
+                if wtype in ("river", "canal", "riverbank"):
+                    _apply_influence(hydrology, y, x, radius=5, intensity=0.9)
+                    _apply_influence(flood_risk, y, x, radius=10, intensity=0.7)
+                elif wtype in ("stream", "drain", "ditch"):
+                    _apply_influence(hydrology, y, x, radius=3, intensity=0.6)
+                    _apply_influence(flood_risk, y, x, radius=5, intensity=0.4)
+                else:
+                    _apply_influence(hydrology, y, x, radius=7, intensity=0.85)
+                    _apply_influence(flood_risk, y, x, radius=8, intensity=0.5)
+
+            if is_wetland:
+                _apply_influence(hydrology, y, x, radius=8, intensity=0.95)
+                _apply_influence(flood_risk, y, x, radius=12, intensity=0.9)
+
+            # ── Binalar ve yerleşim → Kamulaştırma katmanı ──
+            if is_building:
+                _apply_influence(settlement, y, x, radius=4, intensity=0.7)
+            elif place_type in ("city", "town", "village", "hamlet"):
+                pop_radius = {"city": 20, "town": 12, "village": 6, "hamlet": 3}
+                r = pop_radius.get(place_type, 5)
+                _apply_influence(settlement, y, x, radius=r, intensity=0.9)
+
+            # ── Orman / Doğal bitki → Vejetasyon katmanı ──
+            if is_forest:
+                _apply_influence(vegetation, y, x, radius=8, intensity=0.85)
+            elif is_scrub:
+                _apply_influence(vegetation, y, x, radius=5, intensity=0.4)
+
+            # ━━━ CORINE TARIM ARAZİSİ SINIFLANDIRMASI ━━━
+            if landuse == "farmland":
+                _apply_influence(landcover, y, x, radius=7, intensity=0.6)
+                _apply_influence(vegetation, y, x, radius=6, intensity=0.3)
+            elif landuse == "vineyard":
+                _apply_influence(landcover, y, x, radius=6, intensity=0.75)
+                _apply_influence(vegetation, y, x, radius=5, intensity=0.35)
+            elif landuse == "orchard":
+                _apply_influence(landcover, y, x, radius=6, intensity=0.7)
+                _apply_influence(vegetation, y, x, radius=5, intensity=0.4)
+            elif landuse == "meadow":
+                _apply_influence(landcover, y, x, radius=5, intensity=0.4)
+                _apply_influence(vegetation, y, x, radius=4, intensity=0.25)
+            elif landuse == "allotments":
+                _apply_influence(landcover, y, x, radius=4, intensity=0.5)
+            elif landuse == "quarry":
+                _apply_influence(settlement, y, x, radius=5, intensity=0.5)
+            elif landuse == "landfill":
+                _apply_influence(settlement, y, x, radius=4, intensity=0.4)
+
+            # ━━━ KORUMA ALANLARI ━━━
+            if is_protected:
+                _apply_influence(vegetation, y, x, radius=12, intensity=0.95)
+                _apply_influence(landcover, y, x, radius=10, intensity=0.9)
+
+            # ━━━ MEVCUT YOL AĞI (GÜÇLÜ ALGILAMA) ━━━
+            # Pathfinder'ın 5x5 penceresinde güvenilir algılama için
+            # yol sinyalinin yeterince geniş yayılması gerekir.
+            if highway_grp == 1:
+                _apply_influence(road_network, y, x, radius=5, intensity=1.0) # Otoyol — en geniş
+            elif highway_grp == 2:
+                _apply_influence(road_network, y, x, radius=4, intensity=0.9) # Devlet Yolu
+            elif highway_grp == 3:
+                _apply_influence(road_network, y, x, radius=3, intensity=0.7) # İl Yolu
+            elif highway_grp == 4:
+                _apply_influence(road_network, y, x, radius=2, intensity=0.5) # Köy Yolu
 
     # Normalize (0-1 aralığına sığdır)
-    for layer in (hydrology, settlement, vegetation, landcover, flood_risk):
+    for layer in (hydrology, settlement, vegetation, landcover, flood_risk, road_network):
         mx = layer.max()
         if mx > 1:
             layer /= mx
@@ -276,7 +360,8 @@ def fetch_osm_features(bounds, grid_size, progress_cb=None):
         progress_cb("🗺️ OSM + CORINE verileri işlendi")
 
     print(f"[OSM] ✓ Su: {water_count} | Yerleşim: {settle_count} | "
-          f"Bitki: {veg_count} | Tarım: {farm_count} | Koruma: {protected_count}")
+          f"Bitki: {veg_count} | Tarım: {farm_count} | Koruma: {protected_count} | "
+          f"Yol: {road_count} | Köprü: {len(bridge_list)} | Tünel: {len(tunnel_list)}")
 
     return {
         "hydrology": np.clip(hydrology, 0, 1),
@@ -284,5 +369,8 @@ def fetch_osm_features(bounds, grid_size, progress_cb=None):
         "vegetation": np.clip(vegetation, 0, 1),
         "landcover": np.clip(landcover, 0, 1),
         "flood_risk": np.clip(flood_risk, 0, 1),
+        "road_network": np.clip(road_network, 0, 1),
+        "bridges": bridge_list,
+        "tunnels": tunnel_list,
     }
 

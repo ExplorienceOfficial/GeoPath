@@ -79,13 +79,48 @@ function toast(m, t = 'inf') {
     setTimeout(() => e.remove(), 3200);
 }
 
-// THEME
-document.getElementById('theme-btn').addEventListener('click', () => {
-    const isL = document.body.classList.contains('light-theme');
-    document.body.className = isL ? 'dark-theme' : 'light-theme';
-    document.getElementById('theme-ic').textContent = isL ? 'light_mode' : 'dark_mode';
-    toast(isL ? 'Koyu tema' : 'Açık tema');
-});
+// ═══════════════════════════════════════════
+// SETTINGS PANEL
+// ═══════════════════════════════════════════
+const settingsBtn = document.getElementById('settings-btn');
+const settingsPanel = document.getElementById('settings-panel');
+
+function syncThemeSettingsUI() {
+    const isLight = document.body.classList.contains('light-theme');
+    const ic = document.getElementById('theme-ic');
+    const sub = document.getElementById('theme-sub-label');
+    const track = document.getElementById('theme-toggle-track');
+    if (ic) ic.textContent = isLight ? 'light_mode' : 'dark_mode';
+    if (sub) sub.textContent = isLight ? 'Açık Mod' : 'Koyu Mod';
+    if (track) track.classList.toggle('active', isLight);
+}
+
+// Settings button toggle
+if (settingsBtn && settingsPanel) {
+    settingsBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const open = settingsPanel.classList.toggle('open');
+        settingsBtn.classList.toggle('active', open);
+    });
+    document.addEventListener('click', (e) => {
+        if (!document.getElementById('settings-wrapper').contains(e.target)) {
+            settingsPanel.classList.remove('open');
+            settingsBtn.classList.remove('active');
+        }
+    });
+}
+
+// THEME (settings panel)
+const themeSettingsItem = document.getElementById('settings-theme-btn');
+if (themeSettingsItem) {
+    themeSettingsItem.addEventListener('click', () => {
+        const isL = document.body.classList.contains('light-theme');
+        document.body.className = isL ? 'dark-theme' : 'light-theme';
+        syncThemeSettingsUI();
+        toast(isL ? 'Koyu tema' : 'Açık tema');
+    });
+}
+syncThemeSettingsUI();
 
 // MAP TYPE (Google Maps Style)
 const layerBtn = document.getElementById('layer-preview-btn');
@@ -519,11 +554,10 @@ anaBtn.addEventListener('click', async () => {
     const wpCoords = waypoints.filter(wp => wp.coords).map(wp => wp.coords);
     const season = seasonSelect ? seasonSelect.value : 'auto';
     const profile = document.getElementById('profile-select')?.value || 'balanced';
-    const lanes = parseInt(document.getElementById('lanes-select')?.value || '2');
-    const slopeLimit = parseFloat(document.getElementById('slope-limit-input')?.value || '8');
+    const roadClass = document.getElementById('road-class-select')?.value || 'auto';
 
     try {
-        const r = await eel.run_analysis(startCoords, endCoords, wpCoords, season, profile, lanes, slopeLimit)();
+        const r = await eel.run_analysis(startCoords, endCoords, wpCoords, season, profile, roadClass)();
 
         // Loading overlay'i kaldır
         const lo = document.getElementById('analysis-loading');
@@ -577,8 +611,7 @@ anaBtn.addEventListener('click', async () => {
             window._lastStart = startCoords;
             window._lastEnd = endCoords;
             window._lastWaypoints = wpCoords;
-            window._lastLanes = lanes;
-            window._lastSlopeLimit = slopeLimit;
+            window._lastRoadClass = roadClass;
 
             clrBtn.classList.remove('hidden');
             toast('Analiz tamamlandı!', 'ok');
