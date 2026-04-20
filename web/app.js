@@ -597,6 +597,201 @@ anaBtn.addEventListener('click', async () => {
 });
 
 // ═══════════════════════════════════════════
+// LANE & REGION PLANNER
+// ═══════════════════════════════════════════
+const editLanesBtn = document.getElementById('edit-lanes-btn');
+const laneEditBar = document.getElementById('lane-edit-bar');
+const leDoneBtn = document.getElementById('le-done-btn');
+const leCancelBtn = document.getElementById('le-cancel-btn');
+
+let isLaneMode = false;
+let laneSplitIndices = []; // Indices of originalRouteCoords where splits occur
+let laneSegmentLanes = []; // Lane counts for each segment
+let lanePolylines = [];
+let laneSplitMarkers = [];
+let laneLabelMarkers = [];
+
+editLanesBtn.addEventListener('click', () => {
+    if (!routeLayer || !window.GEO.data) {
+        toast('Önce bir rota analizi yapın', 'err');
+        return;
+    }
+    if (isEditMode) exitEditMode(false);
+    if (isLaneMode) {
+        exitLaneMode(false);
+    } else {
+        enterLaneMode();
+    }
+});
+
+function enterLaneMode() {
+    isLaneMode = true;
+    editLanesBtn.classList.add('active');
+    laneEditBar.classList.remove('hidden');
+    wpPanel.classList.add('hidden');
+    document.querySelectorAll('.fp').forEach(p => p.classList.remove('open'));
+    document.querySelectorAll('.ib-btn[data-fp]').forEach(b => b.classList.remove('active'));
+
+    const coords = window.GEO.data.route.coords;
+    if (!originalRouteCoords) originalRouteCoords = coords;
+    
+    // Initial splits
+    laneSplitIndices = [0, coords.length - 1];
+    
+    if (window.GEO.data.lanesConfig) {
+        laneSplitIndices = [...window.GEO.data.lanesConfig.indices];
+        laneSegmentLanes = [...window.GEO.data.lanesConfig.lanes];
+    } else {
+        laneSegmentLanes = [2]; // Default 2
+    }
+
+    routeLayer.setStyle({ opacity: 0 });
+    renderLaneSegments();
+    toast('Rotaya tıklayarak bölgelere ayırın.', 'inf');
+}
+
+function exitLaneMode(apply) {
+    isLaneMode = false;
+    editLanesBtn.classList.remove('active');
+    laneEditBar.classList.add('hidden');
+    
+    clearLaneRender();
+    routeLayer.setStyle({ opacity: 0.85 });
+    
+    if (apply) {
+        toast('Şerit maliyetleri hesaplanıyor...', 'inf');
+        calculateLaneCost();
+    }
+}
+
+leDoneBtn.addEventListener('click', () => exitLaneMode(true));
+leCancelBtn.addEventListener('click', () => exitLaneMode(false));
+
+function clearLaneRender() {
+    lanePolylines.forEach(p => map.removeLayer(p));
+    laneSplitMarkers.forEach(m => map.removeLayer(m));
+    laneLabelMarkers.forEach(m => map.removeLayer(m));
+    lanePolylines = [];
+    laneSplitMarkers = [];
+    laneLabelMarkers = [];
+}
+
+const LANE_COLORS = { 1: '#94a3b8', 2: '#38bdf8', 4: '#34d399', 6: '#fbbf24', 8: '#f43f5e' };
+
+function renderLaneSegments() {
+    clearLaneRender();
+    const coords = originalRouteCoords;
+    
+    for (let i = 1; i < laneSplitIndices.length - 1; i++) {
+        const idx = laneSplitIndices[i];
+        const latlng = [coords[idx][0], coords[idx][1]];
+        
+        const m = L.marker(latlng, {
+            icon: L.divIcon({
+                className: '',
+                html: '<div class="lane-split-node" title="Bölmeyi kaldır">&times;</div>',
+                iconSize: [20, 20], iconAnchor: [10, 10]
+            })
+        }).addTo(map);
+        
+        m.on('click', (e) => {
+            L.DomEvent.stopPropagation(e);
+            laneSplitIndices.splice(i, 1);
+            laneSegmentLanes.splice(i, 1);
+            renderLaneSegments();
+        });
+        laneSplitMarkers.push(m);
+    }
+    
+    for (let i = 0; i < laneSplitIndices.length - 1; i++) {
+        const startIdx = laneSplitIndices[i];
+        const endIdx = laneSplitIndices[i + 1];
+        
+        const segCoords = coords.slice(startIdx, endIdx + 1).map(c => [c[0], c[1]]);
+        const lanes = laneSegmentLanes[i] || 2;
+        const color = LANE_COLORS[lanes] || '#0ea5e9';
+        
+        const line = L.polyline(segCoords, {
+            color: color, weight: 6, opacity: 0.9, lineJoin: 'round', className: 'lane-segment-line'
+        }).addTo(map);
+        
+        line.on('click', (e) => {
+            L.DomEvent.stopPropagation(e);
+            let closestDist = Infinity, closestIdx = startIdx;
+            for (let j = startIdx + 1; j < endIdx; j++) {
+                const pt = L.latLng(coords[j][0], coords[j][1]);
+                const d = pt.distanceTo(e.latlng);
+                if (d < closestDist) { closestDist = d; closestIdx = j; }
+            }
+            if (closestIdx !== startIdx && closestIdx !== endIdx) {
+                laneSplitIndices.splice(i + 1, 0, closestIdx);
+                laneSegmentLanes.splice(i + 1, 0, lanes);
+                renderLaneSegments();
+            }
+        });
+        lanePolylines.push(line);
+        
+        const midIdx = startIdx + Math.floor((endIdx - startIdx) / 2);
+        const midLatlng = [coords[midIdx][0], coords[midIdx][1]];
+        
+        const lbl = L.marker(midLatlng, {
+            icon: L.divIcon({
+                className: '',
+                html: `<div class="lane-label" style="background:${color}">${lanes} Şerit ▼</div>`,
+                iconSize: [80, 24], iconAnchor: [40, 12]
+            })
+        }).addTo(map);
+        
+        lbl.on('click', (e) => {
+            L.DomEvent.stopPropagation(e);
+            const nextMap = { 1:2, 2:4, 4:6, 6:8, 8:1 };
+            laneSegmentLanes[i] = nextMap[lanes] || 2;
+            renderLaneSegments();
+        });
+        laneLabelMarkers.push(lbl);
+    }
+}
+
+async function calculateLaneCost() {
+    const coords = originalRouteCoords;
+    const segments = [];
+    
+    for (let i = 0; i < laneSplitIndices.length - 1; i++) {
+        const startIdx = laneSplitIndices[i];
+        const endIdx = laneSplitIndices[i + 1];
+        let dMs = 0;
+        for (let j = startIdx; j < endIdx; j++) {
+            const p1 = L.latLng(coords[j][0], coords[j][1]);
+            const p2 = L.latLng(coords[j+1][0], coords[j+1][1]);
+            dMs += p1.distanceTo(p2);
+        }
+        segments.push({
+            distance_km: Math.max(0.001, dMs / 1000.0),
+            lanes: laneSegmentLanes[i] || 2
+        });
+    }
+    
+    window.GEO.data.lanesConfig = { indices: laneSplitIndices, lanes: laneSegmentLanes, segments };
+    
+    try {
+        const res = await eel.recalculate_cost(window.GEO.data.route, 2, segments)();
+        if (res.status === 'success') {
+            window.GEO.data.cost_data = res.cost_data;
+            if (typeof renderAllPanels === 'function') {
+                renderAllPanels(window.GEO.data);
+            }
+            toast('Şerit konfigürasyonu uygulandı ve maliyet güncellendi!', 'ok');
+            document.getElementById('fp-cost').classList.add('open'); // Raporu görmek için otomatik açalım
+        } else {
+            toast('Maliyet hesaplanırken hata oluştu.', 'err');
+        }
+    } catch(e) {
+        console.error(e);
+        toast('Hata', 'err');
+    }
+}
+
+// ═══════════════════════════════════════════
 // ROUTE EDITING
 // ═══════════════════════════════════════════
 const editRouteBtn = document.getElementById('edit-route-btn');

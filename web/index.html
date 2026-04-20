@@ -112,8 +112,8 @@
             </select>
         </div>
 
-        <!-- ŞERİT SAYISI -->
-        <div class="tb-season" id="lanes-selector" title="Şerit Sayısı">
+        <!-- ŞERİT SAYISI (GİZLENDİ - Bölgesel seçime geçildi) -->
+        <div class="tb-season hidden" id="lanes-selector" title="Şerit Sayısı">
             <span class="material-icons-round season-icon" style="color:#06b6d4">add_road</span>
             <select id="lanes-select" class="styled-select">
                 <option value="1">1 Şerit</option>
@@ -188,6 +188,15 @@
         <button id="re-cancel-btn" class="re-btn re-cancel"><span class="material-icons-round">undo</span>Geri Al</button>
     </div>
 
+    <!-- ŞERİT PLANLAMA MODU KONTROL ÇUBUĞU -->
+    <div id="lane-edit-bar" class="route-edit-bar hidden" style="border-left:4px solid #06b6d4">
+        <span class="material-icons-round re-icon" style="color:#06b6d4;background:rgba(6,182,212,0.1)">add_road</span>
+        <span class="re-text">Şerit & Bölge Planlama Modu</span>
+        <span class="re-hint">Rotaya tıklayarak bölün. Oluşan bölgelerin etiketlerine tıklayıp şerit sayısını ayarlayın.</span>
+        <button id="le-done-btn" class="re-btn re-done" style="color:#06b6d4"><span class="material-icons-round">calculate</span>Hesapla</button>
+        <button id="le-cancel-btn" class="re-btn re-cancel"><span class="material-icons-round">close</span>Çıkış</button>
+    </div>
+
     <!-- KRİTİK NOKTA PANELİ -->
     <div id="critical-panel" class="cp-panel hidden">
         <div class="cp-head">
@@ -224,6 +233,10 @@
         <button class="ib-btn" id="edit-route-btn" title="Rota Düzenle">
             <span class="material-icons-round">edit_road</span>
             <span class="ib-txt">Rota Düzenle</span>
+        </button>
+        <button class="ib-btn" id="edit-lanes-btn" title="Şeritleri Düzenle">
+            <span class="material-icons-round">add_road</span>
+            <span class="ib-txt">Şeritleri Düzenle</span>
         </button>
         <div class="ib-sep"></div>
 

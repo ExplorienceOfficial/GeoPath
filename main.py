@@ -565,7 +565,17 @@ def generate_critical_points(route, layers, path, bounds, gs):
     return critical
 
 
+@eel.expose
+def recalculate_cost(route, lanes=2, lane_segments=None):
+    """Kullanıcı bölgesel şerit seçtiğinde sadece maliyeti yeniden hesaplamak için endpoint."""
+    try:
+        return {"status": "success", "cost_data": build_cost(route, lanes, lane_segments)}
+    except Exception as e:
+        import traceback; traceback.print_exc()
+        return {"status": "error", "error": str(e)}
+
 def build_risk_report(route, layers):
+
     """Risk raporu — tüm puanlar GERÇEK katman verilerinden hesaplanır."""
     risk = route["risk_score"]
     if risk <= 25: g, gl, gc = "A", "Çok Uygun", "#34d399"
@@ -608,39 +618,65 @@ def build_tech(route, layers):
                              "extreme":round(float(np.sum(s>=.8)/s.size*100),1)},
             "terrain_score":round(float(s.mean()*100),1)}
 
-def build_cost(route, lanes=2):
+def build_cost(route, lanes=2, lane_segments=None):
     """
     KGM (Karayolları Genel Müdürlüğü) 2024/2025 Birim Fiyat Kitabı
-    yaklaşık değerlerine göre maliyet hesabı.
+    yaklaşık değerlerine göre maliyet hesabı. (Segment bazlı şerit sayısı destekler)
     Birimler: Milyon ₺ / km
     """
     d = route["distance_km"]
     diff = max(0.5, route["risk_score"] / 80)  # Zorluk çarpanı
     
-    # Şerit çarpanı (2 şerit için 1.0, 4 için 1.8, 6 için 2.6 vb.)
-    lane_factor = max(0.5, lanes / 2.0) * 0.9
+    if not lane_segments or len(lane_segments) == 0:
+        lane_segments = [{"distance_km": d, "lanes": lanes}]
+
+    items_totals = {
+        "Toprak İşleri (Kazı/Dolgu)": 0.0,
+        "Alt Temel + Temel Tabakası (KGM Poz 16)": 0.0,
+        "Asfalt Kaplama — BSK": 0.0,
+        "Köprü / Menfez / Viyadük Yapıları": 0.0,
+        "İstinat Duvarları ve Şev Tahkimatı": 0.0,
+        "Drenaj ve Sanat Yapıları": 0.0,
+        "Sinyalizasyon, İşaretleme, Otokorkuluk": 0.0,
+        "Kamulaştırma Bedeli (arazi + yapı)": 0.0,
+        "ÇED Raporu ve Çevresel İzinler": 0.0,
+        "Jeoteknik Etüt ve Sondaj": 0.0
+    }
+
+    avg_lanes = 0.0
+    total_d = sum(s["distance_km"] for s in lane_segments)
+    if total_d == 0: total_d = 0.001
+
+    for seg in lane_segments:
+        seg_d = seg["distance_km"]
+        seg_lanes = seg.get("lanes", 2)
+        avg_lanes += (seg_lanes * seg_d)
+        lane_factor = max(0.5, seg_lanes / 2.0) * 0.9
+
+        items_totals["Toprak İşleri (Kazı/Dolgu)"] += seg_d * 3.8 * diff * lane_factor
+        items_totals["Alt Temel + Temel Tabakası (KGM Poz 16)"] += seg_d * 2.9 * diff * lane_factor
+        items_totals["Asfalt Kaplama — BSK"] += seg_d * 5.4 * lane_factor
+        items_totals["Köprü / Menfez / Viyadük Yapıları"] += seg_d * 4.2 * diff * lane_factor
+        items_totals["İstinat Duvarları ve Şev Tahkimatı"] += seg_d * 1.6 * diff
+        items_totals["Drenaj ve Sanat Yapıları"] += seg_d * 1.2
+        items_totals["Sinyalizasyon, İşaretleme, Otokorkuluk"] += seg_d * 0.8 * lane_factor
+        items_totals["Kamulaştırma Bedeli (arazi + yapı)"] += seg_d * 2.5 * diff * lane_factor
+        items_totals["ÇED Raporu ve Çevresel İzinler"] += seg_d * 0.3
+        items_totals["Jeoteknik Etüt ve Sondaj"] += seg_d * 0.4
+    
+    avg_lanes = int(round(avg_lanes / total_d))
 
     items = [
-        # KGM Poz No: 15.001-15.140 — Kazı/Dolgu İşleri
-        {"name": "Toprak İşleri (Kazı/Dolgu)", "unit": round(3.8 * diff * lane_factor, 2), "total": round(d * 3.8 * diff * lane_factor, 1)},
-        # KGM Poz No: 16.001-16.080 — Alt Temel/Temel
-        {"name": "Alt Temel + Temel Tabakası (KGM Poz 16)", "unit": round(2.9 * diff * lane_factor, 2), "total": round(d * 2.9 * diff * lane_factor, 1)},
-        # KGM Poz No: 17.001 — BSK (Bitümlü Sıcak Karışım)
-        {"name": f"Asfalt Kaplama — BSK ({lanes} Şerit)", "unit": round(5.4 * lane_factor, 2), "total": round(d * 5.4 * lane_factor, 1)},
-        # KGM Poz No: 21.001 — Köprü/Viyadük/Menfez
-        {"name": "Köprü / Menfez / Viyadük Yapıları", "unit": round(4.2 * diff * lane_factor, 2), "total": round(d * 4.2 * diff * lane_factor, 1)},
-        # KGM Poz No: 18.001 — İstinat/Tahkimat
-        {"name": "İstinat Duvarları ve Şev Tahkimatı", "unit": round(1.6 * diff, 2), "total": round(d * 1.6 * diff, 1)},
-        # KGM Poz No: 19.001 — Drenaj
-        {"name": "Drenaj ve Sanat Yapıları", "unit": 1.2, "total": round(d * 1.2, 1)},
-        # KGM Poz No: 22.001 — Trafik İşaretleme
-        {"name": "Sinyalizasyon, İşaretleme, Otokorkuluk", "unit": round(0.8 * lane_factor, 2), "total": round(d * 0.8 * lane_factor, 1)},
-        # Tarım Bakanlığı + TKGM — Kamulaştırma Bedeli
-        {"name": "Kamulaştırma Bedeli (arazi + yapı)", "unit": round(2.5 * diff * lane_factor, 2), "total": round(d * 2.5 * diff * lane_factor, 1)},
-        # ÇED (Çevresel Etki Değerlendirmesi)
-        {"name": "ÇED Raporu ve Çevresel İzinler", "unit": 0.3, "total": round(d * 0.3, 1)},
-        # Zemin Etüdü
-        {"name": "Jeoteknik Etüt ve Sondaj", "unit": 0.4, "total": round(d * 0.4, 1)},
+        {"name": "Toprak İşleri (Kazı/Dolgu)", "unit": round(items_totals["Toprak İşleri (Kazı/Dolgu)"] / d, 2) if d > 0 else 0, "total": round(items_totals["Toprak İşleri (Kazı/Dolgu)"], 1)},
+        {"name": "Alt Temel + Temel Tabakası (KGM Poz 16)", "unit": round(items_totals["Alt Temel + Temel Tabakası (KGM Poz 16)"] / d, 2) if d > 0 else 0, "total": round(items_totals["Alt Temel + Temel Tabakası (KGM Poz 16)"], 1)},
+        {"name": f"Asfalt Kaplama — BSK ({avg_lanes} Şerit Ort.)", "unit": round(items_totals["Asfalt Kaplama — BSK"] / d, 2) if d > 0 else 0, "total": round(items_totals["Asfalt Kaplama — BSK"], 1)},
+        {"name": "Köprü / Menfez / Viyadük Yapıları", "unit": round(items_totals["Köprü / Menfez / Viyadük Yapıları"] / d, 2) if d > 0 else 0, "total": round(items_totals["Köprü / Menfez / Viyadük Yapıları"], 1)},
+        {"name": "İstinat Duvarları ve Şev Tahkimatı", "unit": round(items_totals["İstinat Duvarları ve Şev Tahkimatı"] / d, 2) if d > 0 else 0, "total": round(items_totals["İstinat Duvarları ve Şev Tahkimatı"], 1)},
+        {"name": "Drenaj ve Sanat Yapıları", "unit": 1.2, "total": round(items_totals["Drenaj ve Sanat Yapıları"], 1)},
+        {"name": "Sinyalizasyon, İşaretleme, Otokorkuluk", "unit": round(items_totals["Sinyalizasyon, İşaretleme, Otokorkuluk"] / d, 2) if d > 0 else 0, "total": round(items_totals["Sinyalizasyon, İşaretleme, Otokorkuluk"], 1)},
+        {"name": "Kamulaştırma Bedeli (arazi + yapı)", "unit": round(items_totals["Kamulaştırma Bedeli (arazi + yapı)"] / d, 2) if d > 0 else 0, "total": round(items_totals["Kamulaştırma Bedeli (arazi + yapı)"], 1)},
+        {"name": "ÇED Raporu ve Çevresel İzinler", "unit": 0.3, "total": round(items_totals["ÇED Raporu ve Çevresel İzinler"], 1)},
+        {"name": "Jeoteknik Etüt ve Sondaj", "unit": 0.4, "total": round(items_totals["Jeoteknik Etüt ve Sondaj"], 1)},
     ]
     sub = sum(i["total"] for i in items)
     # KGM Standart: Proje yönetimi %8, beklenmeyen giderler %12
