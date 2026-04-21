@@ -89,9 +89,11 @@ function setLanguage(lang) {
             el.textContent = t(key);
         }
     });
-    // Dil butonu güncelle
-    const langBtn = document.getElementById('lang-flag');
-    if (langBtn) langBtn.textContent = lang === 'tr' ? 'EN' : 'TR';
+    // Dil butonu güncelle (settings panel)
+    const langFlag = document.getElementById('lang-flag');
+    if (langFlag) langFlag.textContent = lang === 'tr' ? 'EN' : 'TR';
+    const langSub = document.getElementById('lang-sub-label');
+    if (langSub) langSub.textContent = lang === 'tr' ? 'Türkçe → English' : 'English → Türkçe';
 }
 
 function toggleLanguage() {

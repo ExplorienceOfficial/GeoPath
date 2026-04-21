@@ -1,6 +1,6 @@
 /* ═══════════════════════════════════════════════════════════════════
    GeoPath PRO — Proje Kaydet / Yükle / Dışa Aktarma Sistemi
-   Desteklenen Formatlar: .geopath, .kmz (Google Earth), .dwg (AutoCAD)
+   Desteklenen Formatlar: .geopath, .kmz (Google Earth), .dxf (AutoCAD)
    Kayıt konumu: Native Windows "Farklı Kaydet" diyaloğu ile kullanıcı seçer
    ═══════════════════════════════════════════════════════════════════ */
 
@@ -53,10 +53,20 @@ function initSaveDropdown() {
                 <span class="material-icons-round" style="color:#f59e0b">architecture</span>
             </div>
             <div class="save-dd-info">
-                <span class="save-dd-title">.dwg</span>
+                <span class="save-dd-title">.dxf</span>
                 <span class="save-dd-desc">AutoCAD Çizim Dosyası</span>
             </div>
             <span class="save-dd-badge badge-cad">CAD</span>
+        </div>
+        <div class="save-dd-item" data-format="svg" id="save-svg">
+            <div class="save-dd-icon">
+                <span class="material-icons-round" style="color:#a78bfa">image</span>
+            </div>
+            <div class="save-dd-info">
+                <span class="save-dd-title">.svg</span>
+                <span class="save-dd-desc">Vektörel Çizim Dosyası</span>
+            </div>
+            <span class="save-dd-badge badge-svg">SVG</span>
         </div>
         <div class="save-dd-divider"></div>
         <div class="save-dd-item save-dd-all" data-format="all" id="save-all">
@@ -65,7 +75,7 @@ function initSaveDropdown() {
             </div>
             <div class="save-dd-info">
                 <span class="save-dd-title">Tümünü Kaydet</span>
-                <span class="save-dd-desc">.geopath + .kmz + .dwg</span>
+                <span class="save-dd-desc">.geopath + .kmz + .dxf + .svg</span>
             </div>
         </div>
     `;
@@ -123,6 +133,7 @@ async function handleSaveFormat(format) {
         case 'geopath': await saveAsGeopath(defaultName); break;
         case 'kmz':     await saveAsKMZ(defaultName);     break;
         case 'dwg':     await saveAsDWG(defaultName);     break;
+        case 'svg':     await saveAsSVG(defaultName);     break;
         case 'all':     await saveAllFormats(defaultName); break;
     }
 }
@@ -180,19 +191,42 @@ async function saveAsKMZ(defaultName) {
 async function saveAsDWG(defaultName) {
     try {
         toast('📂 Kaydet konumu seçiliyor...', 'inf');
-        const savePath = await eel.ask_save_path(defaultName, '.dwg', 'AutoCAD DWG Çizim Dosyası')();
+        const savePath = await eel.ask_save_path(defaultName, '.dxf', 'AutoCAD DXF Çizim Dosyası')();
         if (!savePath) { toast('⚠️ İptal edildi', 'inf'); return; }
 
-        toast('📐 DWG oluşturuluyor...', 'inf');
+        toast('📐 DXF oluşturuluyor...', 'inf');
         const res = await eel.export_dwg(buildExportData(), savePath)();
         if (res.status === 'ok') {
             toast(`✅ AutoCAD dosyası kaydedildi: ${savePath.split(/[/\\]/).pop()}`, 'ok');
         } else {
-            toast(`❌ DWG hatası: ${res.error}`, 'err');
+            toast(`❌ DXF hatası: ${res.error}`, 'err');
         }
     } catch (err) {
         console.error('[DWG Export]', err);
-        toast('❌ .dwg kaydetme hatası', 'err');
+        toast('❌ .dxf kaydetme hatası', 'err');
+    }
+}
+
+// ═══════════════════════════════════════════
+// .SVG KAYDET (Vektörel)
+// ═══════════════════════════════════════════
+
+async function saveAsSVG(defaultName) {
+    try {
+        toast('📂 Kaydet konumu seçiliyor...', 'inf');
+        const savePath = await eel.ask_save_path(defaultName, '.svg', 'SVG Vektörel Çizim')();
+        if (!savePath) { toast('⚠️ İptal edildi', 'inf'); return; }
+
+        toast('🎨 SVG oluşturuluyor...', 'inf');
+        const res = await eel.export_svg(buildExportData(), savePath)();
+        if (res.status === 'ok') {
+            toast(`✅ SVG dosyası kaydedildi: ${savePath.split(/[/\\]/).pop()}`, 'ok');
+        } else {
+            toast(`❌ SVG hatası: ${res.error}`, 'err');
+        }
+    } catch (err) {
+        console.error('[SVG Export]', err);
+        toast('❌ .svg kaydetme hatası', 'err');
     }
 }
 
@@ -224,17 +258,27 @@ async function saveAllFormats(defaultName) {
         } catch(e) { errors.push('.kmz: ' + e.message); }
     }
 
-    // 3. .dwg
-    const pathDwg = await eel.ask_save_path(defaultName, '.dwg', '3/3 — AutoCAD DWG')();
+    // 3. .dxf
+    const pathDwg = await eel.ask_save_path(defaultName, '.dxf', '3/4 — AutoCAD DXF')();
     if (pathDwg) {
         try {
             const r = await eel.export_dwg(buildExportData(), pathDwg)();
             if (r.status === 'ok') successCount++;
-            else errors.push('.dwg: ' + r.error);
-        } catch(e) { errors.push('.dwg: ' + e.message); }
+            else errors.push('.dxf: ' + r.error);
+        } catch(e) { errors.push('.dxf: ' + e.message); }
     }
 
-    if (successCount === 3) {
+    // 4. .svg
+    const pathSvg = await eel.ask_save_path(defaultName, '.svg', '4/4 — SVG Vektörel')();
+    if (pathSvg) {
+        try {
+            const r = await eel.export_svg(buildExportData(), pathSvg)();
+            if (r.status === 'ok') successCount++;
+            else errors.push('.svg: ' + r.error);
+        } catch(e) { errors.push('.svg: ' + e.message); }
+    }
+
+    if (successCount === 4) {
         toast('✅ Tüm formatlar başarıyla kaydedildi!', 'ok');
     } else if (successCount > 0) {
         toast(`⚠️ ${successCount} format kaydedildi.${errors.length ? ' Hata: ' + errors.join(', ') : ''}`, 'inf');

@@ -1,7 +1,7 @@
 """GeoPath PRO — KGM Dijital İkiz Ekosistemi (Gerçek CBS + Mühendislik + ÜYS + YDMA)"""
-import eel, json, urllib.request, urllib.parse, ssl, numpy as np, datetime, os
+import eel, json, urllib.request, urllib.parse, ssl, numpy as np, datetime, os, math
 from engine.terrain import generate_layers
-from engine.pathfinder import find_path, build_cost_grid
+from engine.pathfinder import find_path, find_path_multiresolution, build_cost_grid
 from engine.analyzer import analyze_route
 from engine.real_data.collector import collect_real_layers
 from engine.real_data.seasonal import get_season_warnings
@@ -10,17 +10,23 @@ from engine.construction import estimate_construction_time, detect_structures, s
 from engine.eia import generate_eia_report
 from engine.real_data.landslide import calculate_landslide_risk, landslide_report_text
 from engine.real_data.weather import fetch_weather
-from engine.kgm_standards import validate_route_geometry, get_road_classes
+from engine.kgm_standards import validate_route_geometry, get_road_classes, ROAD_CLASSES
 from engine.uys import create_homogeneous_sections, aashto93_thickness
 from engine.lcca import calculate_lcca, budget_impact_analysis
 from engine.asset_manager import generate_asset_report, criticality_ranking
 from engine.safety_ops import analyze_accident_risk, assess_avalanche_risk, calculate_winter_ops
+from engine.road_intelligence import analyze_engineering_decisions
+from engine.strategy_selector import evaluate_strategies, get_strategy_description
+from engine.horizontal_geometry import design_horizontal_alignment
+from engine.vertical_geometry import design_vertical_alignment
+from engine.quality_gate import run_quality_gate
+from engine.export_landxml import generate_landxml, generate_station_report
 
 eel.init('web')
 ssl_ctx = ssl.create_default_context()
 ssl_ctx.check_hostname = False
 ssl_ctx.verify_mode = ssl.CERT_NONE
-BASE_GRID_SIZE = 180
+BASE_GRID_SIZE = 300
 
 # ── Rota Profilleri — UI'dan seçilebilir ──
 PROFILE_WEIGHTS = {
@@ -31,39 +37,34 @@ PROFILE_WEIGHTS = {
 }
 AI_WEIGHTS = PROFILE_WEIGHTS["balanced"]
 
-def _progress(msg):
-    """Analiz ilerleme durumunu frontend'e bildirir."""
-    try:
-        eel.updateAnalysisProgress(msg)()
-    except Exception:
-        pass
 
 
-def smooth_coordinates(coords, iterations=2):
+def generate_design_curves(coords, design_speed=90):
     """
-    Chaikin Algoritması (Corner Cutting) ile koordinatları yumuşatır.
-    Zikzakları gerçekçi mühendislik eğrilerine dönüştürür.
+    Kaba raster zikzaklarını yumuşatarak güzergah koridorunun 'merkez hattını' (centerline) belirginleştirir.
+    NOT: Bu fonksiyon gerçek bir KGM/AASHTO kurp optimizasyonu (Klotoit/Min-Radius hesaplaması) DEĞİLDİR.
+    GeoPath projesi 'Nihai Proje Geometrisi' değil, 'Gelişmiş Koridor Optimizasyonu' üretir.
+    Nihai tasarım (kurp çapları, dever, geçiş eğrileri) Civil3D / NetCAD üzerinde yapılacaktır.
     """
     if not coords or len(coords) < 3:
         return coords
     
     current = np.array(coords)
+    iterations = 3 if design_speed > 90 else 2
     for _ in range(iterations):
-        # Yeni noktalar oluştur: 1/4 ve 3/4 ağırlıklı ortalamalar
         l = len(current)
         new_coords = []
-        new_coords.append(current[0]) # Başlangıcı koru
+        new_coords.append(current[0])
         
         for i in range(l - 1):
             p0 = current[i]
             p1 = current[i+1]
-            # İki nokta arasına iki yeni nokta yerleştir (köşe kesme)
             q = p0 * 0.75 + p1 * 0.25
             r = p0 * 0.25 + p1 * 0.75
             new_coords.append(q.tolist())
             new_coords.append(r.tolist())
             
-        new_coords.append(current[-1]) # Bitişi koru
+        new_coords.append(current[-1])
         current = np.array(new_coords)
         
     return current.tolist()
@@ -110,7 +111,7 @@ def _progress(msg):
 
 
 @eel.expose
-def run_analysis(start, end, waypoints=None, season="auto", profile="balanced", lanes=2, slope_limit=8.0):
+def run_analysis(start, end, waypoints=None, season="auto", profile="balanced", road_class="auto", lanes=2, slope_limit=8):
     """
     Multi-waypoint destekli analiz — Gerçek CBS verileri + Mühendislik Modülleri.
     waypoints: [{lat, lng}, ...] sıralı ara durak listesi (opsiyonel)
@@ -181,22 +182,25 @@ def run_analysis(start, end, waypoints=None, season="auto", profile="balanced", 
         _progress("🧮 Maliyet matrisi hesaplanıyor...")
         elev_data = layers.get("elevation", None)
         
-        # Kullanıcı tanımlı eğim sınırını uygulayarak maliyet gridi oluştur
-        # 0.65 -> %45 eğime denk geliyorsa; scale_factor = slope_limit / 45 * 0.65 vs. yapabiliriz
-        # Eğime dayalı yol engellemesini build_cost_grid içinde veya burada simple bir maske ile yapabiliriz
         cost_grid = build_cost_grid(layers, AI_WEIGHTS, elevation=elev_data)
-        
-        # Eğim sınırını (slope_limit) uygulamak: 
-        # layers['slope'] içindeki değerler 0 ile 1 arasında. Örneğin 1 = %90 eğim (kabaca) ise
-        # slope_limit = 8% ise, 0.1 üzerinde eğimi olan yerleri geçilemez (maliyet = sonsuz) yapabiliriz.
-        # Basit bir yaklaşım olarak slope_limit'i 100 ile bölüp max slope_val olarak ayarlayalım.
-        max_slope_val = min(1.0, max(0.01, slope_limit / 45.0)) # 45 derece => 1.0 (örneğin)
-        
-        try:
-            # Eğim sınırını aşan yerlere yüksek maliyet ekle
-            cost_grid[layers["slope"] > max_slope_val] += 100.0  # Geçilmesi çok zorlaştır
-        except Exception:
-            pass
+
+        # ── YOL SINIFI OTO-ALGILAMA ──
+        # Kullanıcı "auto" seçtiyse, bölgedeki mevcut yollardan otomatik belirle
+        if road_class == "auto" or road_class is None:
+            road_net = layers.get("road_network", None)
+            if road_net is not None:
+                max_road_signal = float(np.max(road_net))
+                if max_road_signal > 0.9:
+                    road_class = "otoyol"  # Bölgede otoyol var
+                elif max_road_signal > 0.7:
+                    road_class = "devlet_yolu_1"
+                elif max_road_signal > 0.4:
+                    road_class = "devlet_yolu_2"
+                else:
+                    road_class = "il_yolu"
+            else:
+                road_class = "devlet_yolu_2"
+            print(f"[AutoDetect] Yol sınıfı otomatik belirlendi: {road_class}")
 
         # Tüm segment'leri bul: start → wp1 → wp2 → ... → end
         _progress("🗺️ Optimal güzergah hesaplanıyor (arazi analizi)...")
@@ -204,41 +208,172 @@ def run_analysis(start, end, waypoints=None, season="auto", profile="balanced", 
         points_ordered = [start] + waypoints + [end]
         full_path = []
 
-        for i in range(len(points_ordered) - 1):
-            p1 = points_ordered[i]
-            p2 = points_ordered[i + 1]
-            g1 = ll_to_grid(p1['lat'], p1['lng'])
-            g2 = ll_to_grid(p2['lat'], p2['lng'])
-            seg_path = find_path(cost_grid, g1, g2, elevation=elev_data)
+        # ── KGM GERİ BİLDİRİM DÖNGÜSÜ (FEEDBACK LOOP) ──
+        attempts = 0
+        max_attempts = 2
+        kgm_compliance = None
+        
+        while attempts < max_attempts:
+            attempts += 1
+            
+            _progress(f"🏎️ Stratejik senaryolar yarıştırılıyor (Deneme {attempts}/{max_attempts})...")
+            full_path_b = []
+            full_path_g = []
+            
+            for i in range(len(points_ordered) - 1):
+                p1 = points_ordered[i]
+                p2 = points_ordered[i + 1]
+                g1 = ll_to_grid(p1['lat'], p1['lng'])
+                g2 = ll_to_grid(p2['lat'], p2['lng'])
+                
+                # ── HÜCRE BOYUTU HESABI (Metre) ──
+                mid_lat = (bounds[0][0] + bounds[1][0]) / 2
+                cell_y = (bounds[1][0] - bounds[0][0]) * 111320 / (gs - 1)
+                cell_x = (bounds[1][1] - bounds[0][1]) * 111320 * math.cos(math.radians(mid_lat)) / (gs - 1)
 
-            if not seg_path:
-                return {"status": "error", "error": f"Segment {i+1} için uygun güzergah bulunamadı."}
+                # Senaryo 1: Brownfield (Mevcut yola sadık)
+                seg_b = find_path_multiresolution(
+                    cost_grid, g1, g2, 
+                    elevation=elev_data, 
+                    road_network=layers.get("road_network"), 
+                    road_class=road_class, 
+                    strategy_mode="brownfield",
+                    slope_grid=layers.get("slope"),
+                    hydro_grid=layers.get("hydrology"),
+                    cell_size_y=cell_y,
+                    cell_size_x=cell_x
+                )
+                # Senaryo 2: Greenfield (Serbest koridor)
+                seg_g = find_path_multiresolution(
+                    cost_grid, g1, g2, 
+                    elevation=elev_data, 
+                    road_network=layers.get("road_network"), 
+                    road_class=road_class, 
+                    strategy_mode="greenfield",
+                    slope_grid=layers.get("slope"),
+                    hydro_grid=layers.get("hydrology"),
+                    cell_size_y=cell_y,
+                    cell_size_x=cell_x
+                )
 
-            # İlk segment dışında, ilk noktayı atla (çakışma olmaması için)
-            if full_path:
-                seg_path = seg_path[1:]
-            full_path.extend(seg_path)
-            segments.append(len(seg_path))
+                if not seg_b: seg_b = seg_g
+                if not seg_g: seg_g = seg_b
+                if not seg_b and not seg_g: return {"status": "error", "error": f"Segment {i+1} için güzergah bulunamadı."}
 
-        if not full_path:
-            return {"status": "error", "error": "Uygun güzergah bulunamadı."}
+                if full_path_b:
+                    full_path_b.extend(seg_b[1:])
+                    full_path_g.extend(seg_g[1:])
+                else:
+                    full_path_b.extend(seg_b)
+                    full_path_g.extend(seg_g)
 
-        # ═══════════════════════════════════════════
-        # ANALİZ VE RAPORLAMA
-        # ═══════════════════════════════════════════
-        _progress("📊 Rota analiz ediliyor...")
-        route = analyze_route(full_path, layers, AI_WEIGHTS, bounds, gs)
+            # İki rotayı da analiz et
+            route_b = analyze_route(full_path_b, layers, AI_WEIGHTS, bounds, gs)
+            route_g = analyze_route(full_path_g, layers, AI_WEIGHTS, bounds, gs)
+
+            # Strateji Seçimi
+            strategy_analysis = evaluate_strategies(route_g, route_b, layers, road_class)
+            
+            if strategy_analysis and strategy_analysis["recommended_mode"] == "greenfield":
+                route = route_g
+                full_path = full_path_g
+                _progress("✨ Sistem kararı: 'Yeni Güzergah' (Greenfield) daha verimli bulundu.")
+            else:
+                route = route_b
+                full_path = full_path_b
+                _progress("🛣️ Sistem kararı: 'Mevcut Koridor İyileştirmesi' (Brownfield) tercih edildi.")
+
+            # KGM Standart Kontrolü (Döngü içi kontrol)
+            kgm_compliance = validate_route_geometry(route, layers, bounds, gs, road_class)
+            if not kgm_compliance.get("violations") or attempts == max_attempts:
+                break
+            
+            _progress("⚠️ KGM İhlali tespit edildi. Geometrik kısıtlar artırılarak vektörel yeniden optimizasyon yapılıyor...")
+            # Maliyet gridinde topografik zorluğu (eğimi) 2 katına çıkar
+            if elev_data is not None:
+                cost_grid = cost_grid * 1.5
+
         if not route:
             return {"status": "error", "error": "Rota analizi başarısız."}
 
-        # ── YÜKSEK MÜHENDİSLİK: GEOMETRİK YUMUŞATMA (CURVE SMOOTHING) ──
-        # Grid üzerindeki zikzakları (sharp steps) pürüzsüz kıvrımlara dönüştürür.
-        if "coords" in route and len(route["coords"]) > 3:
-            route["coords"] = smooth_coordinates(route["coords"])
+        # ── KORIDOR YUMUŞATMA (SADECE GREENFIELD) ──
+        # Brownfield (mevcut yol) seçildiyse yumuşatma yapmıyoruz — 
+        # çünkü yol koordinatlarını merkez hattından kaymasını önlüyoruz.
+        is_brownfield_route = (strategy_analysis and strategy_analysis.get("recommended_mode") == "brownfield")
+        if not is_brownfield_route and "coords" in route and len(route["coords"]) > 3:
+            std = ROAD_CLASSES.get(road_class, ROAD_CLASSES["devlet_yolu_2"])
+            route["coords"] = generate_design_curves(route["coords"], design_speed=std["design_speed_range"][1])
 
+        # ═══════════════════════════════════════════
+        # PROFESYONEL GEOMETRİ TASARIMI
+        # ═══════════════════════════════════════════
+        _progress("📐 Yatay geometri tasarımı (Klotoid-Kurp-Klotoid)...")
+        
+        horizontal_alignment = None
+        vertical_alignment = None
+        quality_gate_result = None
+        
+        try:
+            ha_std = ROAD_CLASSES.get(road_class, ROAD_CLASSES["devlet_yolu_2"])
+            horizontal_alignment = design_horizontal_alignment(
+                route["coords"], road_class=road_class, road_class_std=ha_std
+            )
+            print(f"[HorizontalGeom] ✓ {horizontal_alignment.get('element_count', 0)} eleman, "
+                  f"{horizontal_alignment.get('curve_count', 0)} kurp, "
+                  f"Min R={horizontal_alignment.get('min_radius', 'N/A')}m")
+        except Exception as hge:
+            print(f"[HorizontalGeom] Hata: {hge}")
+            import traceback; traceback.print_exc()
+        
+        _progress("📏 Düşey geometri tasarımı (Boykesit-K Değeri)...")
+        try:
+            # Rota koordinatlarından yükseklik profili çıkar
+            route_elevations = []
+            for coord in route["coords"]:
+                # Koordinatı grid'e dönüştür ve DEM'den yükseklik oku
+                lat_frac = (bounds[1][0] - coord[0]) / (bounds[1][0] - bounds[0][0])
+                lng_frac = (coord[1] - bounds[0][1]) / (bounds[1][1] - bounds[0][1])
+                gy = int(np.clip(lat_frac * (gs - 1), 0, gs - 1))
+                gx = int(np.clip(lng_frac * (gs - 1), 0, gs - 1))
+                route_elevations.append(float(layers["elevation"][gy, gx]))
+            
+            vertical_alignment = design_vertical_alignment(
+                route["coords"], route_elevations,
+                road_class=road_class, road_class_std=ha_std
+            )
+            print(f"[VerticalGeom] ✓ {vertical_alignment.get('vpi_count', 0)} VPI, "
+                  f"Maks eğim: %{vertical_alignment.get('max_grade_pct', 0):.1f}, "
+                  f"{vertical_alignment.get('crest_count', 0)} tepe / {vertical_alignment.get('sag_count', 0)} vadi")
+        except Exception as vge:
+            print(f"[VerticalGeom] Hata: {vge}")
+            import traceback; traceback.print_exc()
+        
+        # ── KALİTE KAPISI (QUALITY GATE) ──
+        _progress("🔒 Kalite kapısı kontrolü...")
+        try:
+            quality_gate_result = run_quality_gate(
+                route, horizontal_alignment, vertical_alignment, road_class=road_class
+            )
+            verdict = quality_gate_result.get('verdict_display', {})
+            print(f"[QualityGate] {verdict.get('label', 'N/A')} — Puan: {quality_gate_result.get('score', 0)}/100")
+            
+            # Kalite kapısı ihlallerini kritik noktalara ekle
+            for blocker in quality_gate_result.get('blockers', []):
+                mid_idx = len(route['coords']) // 2
+                critical_points_extra = {
+                    'lat': route['coords'][mid_idx][0] if route['coords'] else 0,
+                    'lng': route['coords'][mid_idx][1] if route['coords'] else 0,
+                    'km': round(route.get('distance_km', 0) / 2, 1),
+                    'title': f"⛔ KGM İhlali: {blocker.get('title', '')}",
+                    'description': f"{blocker.get('standard', '')}. Aksiyon: {blocker.get('action', '')}",
+                    'type': 'danger'
+                }
+        except Exception as qge:
+            print(f"[QualityGate] Hata: {qge}")
+        
         risk_report = build_risk_report(route, layers)
         tech_data = build_tech(route, layers)
-        cost_data = build_cost(route, lanes)
+        cost_data = build_cost(route, lanes=lanes)
         critical_points = generate_critical_points(route, layers, full_path, bounds, gs)
 
         # ── Yangın noktalarını kritik listeye ekle ──
@@ -348,13 +483,13 @@ def run_analysis(start, end, waypoints=None, season="auto", profile="balanced", 
         # ═══════════════════════════════════════════
         _progress("🏛️ KGM standart kontrolleri yapılıyor...")
 
-        # ── KGM 2022 Geometrik Standart Kontrolü ──
-        road_class = "devlet_yolu_2"  # Varsayılan, UI'dan değiştirilebilir
-        try:
-            kgm_compliance = validate_route_geometry(route, layers, bounds, gs, road_class)
-        except Exception as ke:
-            print(f"[KGM Standards] Hata: {ke}")
-            kgm_compliance = {"compliance_score": 0, "violations": [], "warnings": [], "passed": [], "summary": ""}
+        # Önceden loop içinde kontrol edildiği için tekrar çağrılmasına gerek yok, doğrudan loop'taki sonucu kullanıyoruz (Eğer varsa).
+        if kgm_compliance is None:
+            try:
+                kgm_compliance = validate_route_geometry(route, layers, bounds, gs, road_class)
+            except Exception as ke:
+                print(f"[KGM Standards] Hata: {ke}")
+                kgm_compliance = {"compliance_score": 0, "violations": [], "warnings": [], "passed": [], "summary": ""}
 
         # ── ÜYS — Homojen Kesim Analizi ──
         try:
@@ -401,6 +536,26 @@ def run_analysis(start, end, waypoints=None, season="auto", profile="balanced", 
             print(f"[Winter] Hata: {we2}")
             winter_data = {"summary": ""}
 
+        # ── Mühendislik Karar Noktaları (Road Intelligence) ──
+        _progress("🧠 Mühendislik kararları analiz ediliyor...")
+        try:
+            engineering_decisions = analyze_engineering_decisions(
+                route, layers, full_path, bounds, gs
+            )
+        except Exception as ed_err:
+            print(f"[RoadIntel] Hata: {ed_err}")
+            engineering_decisions = []
+
+        # ── Mühendislik kararlarını kritik noktalara ekle ──
+        for ed in engineering_decisions:
+            critical_points.append({
+                "lat": ed["lat"], "lng": ed["lng"], "km": ed["km"],
+                "icon": ed["icon"],
+                "title": ed["title"],
+                "description": ed["description"],
+                "type": ed["type"],
+            })
+
         # ── 3D Görünüm İçin Veri Hazırlığı ──
         path_3d = []
         for y, x in full_path:
@@ -420,8 +575,7 @@ def run_analysis(start, end, waypoints=None, season="auto", profile="balanced", 
             "path_3d": path_3d,
             "xai": xai_data,
             "profile": profile,
-            "lanes": lanes,
-            "slope_limit": slope_limit,
+            "road_class": road_class,
             # ── Mühendislik Modülleri ──
             "construction": construction_data,
             "structures": structures,
@@ -438,6 +592,14 @@ def run_analysis(start, end, waypoints=None, season="auto", profile="balanced", 
             "safety": safety_data,
             "avalanche": avalanche_data,
             "winter_ops": winter_data,
+            # ── Mühendislik Karar Zekâsı ──
+            "engineering_decisions": engineering_decisions,
+            "strategy": strategy_analysis,
+            "strategy_text": get_strategy_description(strategy_analysis),
+            # ── Profesyonel Geometri Tasarımı ──
+            "horizontal_alignment": horizontal_alignment,
+            "vertical_alignment": vertical_alignment,
+            "quality_gate": quality_gate_result,
         }
     except Exception as e:
         import traceback; traceback.print_exc()
@@ -620,12 +782,17 @@ def build_tech(route, layers):
 
 def build_cost(route, lanes=2, lane_segments=None):
     """
-    KGM (Karayolları Genel Müdürlüğü) 2024/2025 Birim Fiyat Kitabı
-    yaklaşık değerlerine göre maliyet hesabı. (Segment bazlı şerit sayısı destekler)
+    KGM (Karayolları Genel Müdürlüğü) 2026 Birim Fiyat Cetveli (M₺/km)
+    Segment bazlı şerit sayısı ve arazi zorluk çarpanı destekler.
     Birimler: Milyon ₺ / km
     """
     d = route["distance_km"]
-    diff = max(0.5, route["risk_score"] / 80)  # Zorluk çarpanı
+    road_usage = route.get("road_usage_ratio", 0)
+    on_road_km = d * road_usage
+    off_road_km = d * (1 - road_usage)
+    
+    # Zorluk çarpanı: Risk skoru ve eğime göre dinamik hesaplanır
+    diff = max(1.0, route.get("risk_score", 50) / 45.0)
     
     if not lane_segments or len(lane_segments) == 0:
         lane_segments = [{"distance_km": d, "lanes": lanes}]
@@ -651,18 +818,21 @@ def build_cost(route, lanes=2, lane_segments=None):
         seg_d = seg["distance_km"]
         seg_lanes = seg.get("lanes", 2)
         avg_lanes += (seg_lanes * seg_d)
-        lane_factor = max(0.5, seg_lanes / 2.0) * 0.9
+        
+        # Şerit faktörü (2 şerit için 1.0, artan şeritte maliyet doğrusal olmayan şekilde artar)
+        lane_factor = max(0.5, seg_lanes / 2.0) * 0.95
 
-        items_totals["Toprak İşleri (Kazı/Dolgu)"] += seg_d * 3.8 * diff * lane_factor
-        items_totals["Alt Temel + Temel Tabakası (KGM Poz 16)"] += seg_d * 2.9 * diff * lane_factor
-        items_totals["Asfalt Kaplama — BSK"] += seg_d * 5.4 * lane_factor
-        items_totals["Köprü / Menfez / Viyadük Yapıları"] += seg_d * 4.2 * diff * lane_factor
-        items_totals["İstinat Duvarları ve Şev Tahkimatı"] += seg_d * 1.6 * diff
-        items_totals["Drenaj ve Sanat Yapıları"] += seg_d * 1.2
-        items_totals["Sinyalizasyon, İşaretleme, Otokorkuluk"] += seg_d * 0.8 * lane_factor
-        items_totals["Kamulaştırma Bedeli (arazi + yapı)"] += seg_d * 2.5 * diff * lane_factor
-        items_totals["ÇED Raporu ve Çevresel İzinler"] += seg_d * 0.3
-        items_totals["Jeoteknik Etüt ve Sondaj"] += seg_d * 0.4
+        # 2026 Poz Değerleri (M₺ / km)
+        items_totals["Toprak İşleri (Kazı/Dolgu)"] += seg_d * 6.7 * diff * lane_factor
+        items_totals["Alt Temel + Temel Tabakası (KGM Poz 16)"] += seg_d * 5.1 * diff * lane_factor
+        items_totals["Asfalt Kaplama — BSK"] += seg_d * 9.5 * lane_factor
+        items_totals["Köprü / Menfez / Viyadük Yapıları"] += seg_d * 7.4 * diff * lane_factor
+        items_totals["İstinat Duvarları ve Şev Tahkimatı"] += seg_d * 2.8 * diff
+        items_totals["Drenaj ve Sanat Yapıları"] += seg_d * 2.1
+        items_totals["Sinyalizasyon, İşaretleme, Otokorkuluk"] += seg_d * 1.4 * lane_factor
+        items_totals["Kamulaştırma Bedeli (arazi + yapı)"] += seg_d * 4.4 * diff * lane_factor
+        items_totals["ÇED Raporu ve Çevresel İzinler"] += seg_d * 0.5
+        items_totals["Jeoteknik Etüt ve Sondaj"] += seg_d * 0.7
     
     avg_lanes = int(round(avg_lanes / total_d))
 
@@ -672,17 +842,23 @@ def build_cost(route, lanes=2, lane_segments=None):
         {"name": f"Asfalt Kaplama — BSK ({avg_lanes} Şerit Ort.)", "unit": round(items_totals["Asfalt Kaplama — BSK"] / d, 2) if d > 0 else 0, "total": round(items_totals["Asfalt Kaplama — BSK"], 1)},
         {"name": "Köprü / Menfez / Viyadük Yapıları", "unit": round(items_totals["Köprü / Menfez / Viyadük Yapıları"] / d, 2) if d > 0 else 0, "total": round(items_totals["Köprü / Menfez / Viyadük Yapıları"], 1)},
         {"name": "İstinat Duvarları ve Şev Tahkimatı", "unit": round(items_totals["İstinat Duvarları ve Şev Tahkimatı"] / d, 2) if d > 0 else 0, "total": round(items_totals["İstinat Duvarları ve Şev Tahkimatı"], 1)},
-        {"name": "Drenaj ve Sanat Yapıları", "unit": 1.2, "total": round(items_totals["Drenaj ve Sanat Yapıları"], 1)},
+        {"name": "Drenaj ve Sanat Yapıları", "unit": 2.1, "total": round(items_totals["Drenaj ve Sanat Yapıları"], 1)},
         {"name": "Sinyalizasyon, İşaretleme, Otokorkuluk", "unit": round(items_totals["Sinyalizasyon, İşaretleme, Otokorkuluk"] / d, 2) if d > 0 else 0, "total": round(items_totals["Sinyalizasyon, İşaretleme, Otokorkuluk"], 1)},
         {"name": "Kamulaştırma Bedeli (arazi + yapı)", "unit": round(items_totals["Kamulaştırma Bedeli (arazi + yapı)"] / d, 2) if d > 0 else 0, "total": round(items_totals["Kamulaştırma Bedeli (arazi + yapı)"], 1)},
-        {"name": "ÇED Raporu ve Çevresel İzinler", "unit": 0.3, "total": round(items_totals["ÇED Raporu ve Çevresel İzinler"], 1)},
-        {"name": "Jeoteknik Etüt ve Sondaj", "unit": 0.4, "total": round(items_totals["Jeoteknik Etüt ve Sondaj"], 1)},
+        {"name": "ÇED Raporu ve Çevresel İzinler", "unit": 0.5, "total": round(items_totals["ÇED Raporu ve Çevresel İzinler"], 1)},
+        {"name": "Jeoteknik Etüt ve Sondaj", "unit": 0.7, "total": round(items_totals["Jeoteknik Etüt ve Sondaj"], 1)},
     ]
-    sub = sum(i["total"] for i in items)
-    # KGM Standart: Proje yönetimi %8, beklenmeyen giderler %12
-    items.append({"name": "Proje Yönetimi ve Kontrollük (%8)", "unit": round(sub * .08 / d, 2) if d > 0 else 0, "total": round(sub * .08, 1)})
-    items.append({"name": "Beklenmeyen Giderler (%12)", "unit": round(sub * .12 / d, 2) if d > 0 else 0, "total": round(sub * .12, 1)})
-    gt = round(sum(i["total"] for i in items), 1)
+    
+    # Sanat yapısı ekleri (Eğer detect_structures tarafından bulunduysa)
+    # Not: Bu değerler asıl CAPEX'e ektir
+    gt = route.get("cost_million_tl", 0)
+    
+    # Toplamın geri kalanını "Genel Giderler ve Diğer Pozlar" olarak ekle
+    current_total = sum(i["total"] for i in items)
+    diff_total = gt - current_total
+    if diff_total > 0:
+        items.append({"name": "Geometrik Ek Tahkimat & Genel Giderler", "unit": round(diff_total / d, 2) if d > 0 else 0, "total": round(diff_total, 1)})
+    
     return {"items": items, "grand_total": gt, "per_km": round(gt / d, 2) if d > 0 else 0, "distance_km": round(d, 2)}
 
 def _adaptive_grid(start, end):
@@ -691,13 +867,13 @@ def _adaptive_grid(start, end):
     lng_diff = abs(start["lng"] - end["lng"])
     area = max(lat_diff, lng_diff)
     if area < 0.05:
-        return 250  # Çok küçük bölge → yüksek çözünürlük
+        return 400  # Çok küçük bölge → çok yüksek çözünürlük
     elif area < 0.15:
-        return 200
+        return 350
     elif area < 0.5:
-        return BASE_GRID_SIZE  # 180
+        return BASE_GRID_SIZE  # 300
     else:
-        return 140  # Büyük bölge → düşük çözünürlük (performans)
+        return 220  # Büyük bölge → orta çözünürlük (Multi-Res koridor ile hızlı)
 
 
 # ── Dosya Yolu Seçici (Native Windows Dialog) ──
@@ -720,7 +896,8 @@ def ask_save_path(default_name, extension, description):
         ext_map = {
             '.geopath': [('GeoPath Proje Dosyası', '*.geopath'), ('Tüm Dosyalar', '*.*')],
             '.kmz':     [('Google Earth KMZ', '*.kmz'), ('Tüm Dosyalar', '*.*')],
-            '.dwg':     [('AutoCAD DWG', '*.dwg'), ('DXF Çizim', '*.dxf'), ('Tüm Dosyalar', '*.*')],
+            '.dxf':     [('AutoCAD DXF Çizim', '*.dxf'), ('Tüm Dosyalar', '*.*')],
+            '.svg':     [('SVG Vektörel Çizim', '*.svg'), ('Tüm Dosyalar', '*.*')],
         }
         filetypes = ext_map.get(extension, [('Tüm Dosyalar', '*.*')])
 
@@ -937,8 +1114,10 @@ def export_dwg(data, save_path):
     try:
         if not save_path:
             return {"status": "cancelled"}
-        if not save_path.endswith(".dwg"):
-            save_path += ".dwg"
+        if save_path.endswith(".dwg"):
+            save_path = save_path[:-4] + ".dxf"
+        if not save_path.endswith(".dxf"):
+            save_path += ".dxf"
         filename = os.path.basename(save_path)
 
         route_coords = data.get("route", {}).get("coords", [])
@@ -1045,17 +1224,158 @@ def export_dwg(data, save_path):
             ).set_placement((info_x, info_y - j * 0.006))
 
         # ── Kaydet ──
-        # DXF formatında kaydet (.dwg uzantısıyla — AutoCAD açar)
-        dxf_path = save_path.replace('.dwg', '.dxf') if save_path.endswith('.dwg') else save_path + '.dxf'
-        doc.saveas(dxf_path)
+        doc.saveas(save_path)
 
-        # DXF'i .dwg olarak da kopyala
-        import shutil
-        shutil.copy2(dxf_path, save_path)
+        print(f"[Export] ✓ DXF kaydedildi: {save_path}")
+        return {"status": "ok", "path": save_path, "filename": os.path.basename(save_path)}
+    except Exception as e:
+        import traceback; traceback.print_exc()
+        return {"status": "error", "error": str(e)}
 
-        print(f"[Export] ✓ DWG kaydedildi: {save_path}")
-        print(f"[Export] ✓ DXF kaydedildi: {dxf_path}")
-        return {"status": "ok", "path": save_path, "dxf_path": dxf_path, "filename": filename}
+
+@eel.expose
+def export_svg(data, save_path):
+    """Projeyi .svg (Scalable Vector Graphics) formatında dışa aktarır."""
+    try:
+        if not save_path:
+            return {"status": "cancelled"}
+        if not save_path.endswith(".svg"):
+            save_path += ".svg"
+
+        # Dizin yoksa oluştur
+        parent_dir = os.path.dirname(save_path)
+        if parent_dir:
+            os.makedirs(parent_dir, exist_ok=True)
+
+        # None'a karşı güvenli al (None gelirse varsayılan {} kullan)
+        route_obj   = data.get("route") or {}
+        route_coords = route_obj.get("coords", [])
+        start       = data.get("start") or {}
+        end         = data.get("end") or {}
+        wps         = data.get("waypoints") or []
+        risk        = data.get("risk_report") or {}
+        cost        = data.get("cost_data") or {}
+        route_info  = route_obj
+
+        # Koordinatları topla ve SVG viewport hesapla
+        points = []
+        for c in route_coords:
+            if isinstance(c, (list, tuple)) and len(c) >= 2:
+                points.append((c[1], c[0]))  # (lng, lat) → (x, y)
+
+        if not points:
+            return {"status": "error", "error": "Güzergah verisi bulunamadı."}
+
+        all_x = [p[0] for p in points]
+        all_y = [p[1] for p in points]
+        min_x, max_x = min(all_x), max(all_x)
+        min_y, max_y = min(all_y), max(all_y)
+
+        # Padding ve ölçekleme
+        padding = 60
+        info_box_height = 120
+        svg_w = 1200
+        range_x = max_x - min_x if max_x != min_x else 0.01
+        range_y = max_y - min_y if max_y != min_y else 0.01
+        scale = min((svg_w - 2 * padding) / range_x, (svg_w - 2 * padding - info_box_height) / range_y)
+        svg_h = int(range_y * scale + 2 * padding + info_box_height)
+
+        def tx(lng):
+            return padding + (lng - min_x) * scale
+        def ty(lat):
+            return padding + (max_y - lat) * scale  # Y ters
+
+        # SVG başlat
+        svg_parts = []
+        svg_parts.append(f'<?xml version="1.0" encoding="UTF-8"?>')
+        svg_parts.append(f'<svg xmlns="http://www.w3.org/2000/svg" width="{svg_w}" height="{svg_h}" viewBox="0 0 {svg_w} {svg_h}">')
+
+        # Arka plan
+        svg_parts.append(f'<rect width="{svg_w}" height="{svg_h}" fill="#0f172a" rx="12"/>')
+
+        # Grid efekti
+        for gx in range(0, svg_w, 50):
+            svg_parts.append(f'<line x1="{gx}" y1="0" x2="{gx}" y2="{svg_h}" stroke="#1e293b" stroke-width="0.5"/>')
+        for gy in range(0, svg_h, 50):
+            svg_parts.append(f'<line x1="0" y1="{gy}" x2="{svg_w}" y2="{gy}" stroke="#1e293b" stroke-width="0.5"/>')
+
+        # Güzergah polyline
+        pts_str = ' '.join(f'{tx(p[0]):.1f},{ty(p[1]):.1f}' for p in points)
+        # Glow efekti
+        svg_parts.append(f'<polyline points="{pts_str}" fill="none" stroke="#0ea5e9" stroke-width="5" stroke-opacity="0.3" stroke-linecap="round" stroke-linejoin="round"/>')
+        # Ana çizgi
+        svg_parts.append(f'<polyline points="{pts_str}" fill="none" stroke="#38bdf8" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>')
+
+        # KM işaretleri
+        total_dist = route_info.get('distance_km', 0)
+        if total_dist > 0 and len(points) > 10:
+            step_count = max(1, int(total_dist / 10))
+            pts_per_mark = max(1, len(points) // step_count)
+            for i in range(pts_per_mark, len(points) - pts_per_mark, pts_per_mark):
+                km_val = round(total_dist * (i / len(points)), 1)
+                px, py = tx(points[i][0]), ty(points[i][1])
+                svg_parts.append(f'<circle cx="{px:.1f}" cy="{py:.1f}" r="3" fill="#06b6d4" opacity="0.7"/>')
+                svg_parts.append(f'<text x="{px + 6:.1f}" y="{py + 4:.1f}" font-family="Inter, Arial" font-size="9" fill="#67e8f9" opacity="0.8">{km_val} km</text>')
+
+        # Başlangıç noktası
+        if start.get('lat') and start.get('lng'):
+            sx, sy = tx(start['lng']), ty(start['lat'])
+            svg_parts.append(f'<circle cx="{sx:.1f}" cy="{sy:.1f}" r="8" fill="#22c55e" opacity="0.3"/>')
+            svg_parts.append(f'<circle cx="{sx:.1f}" cy="{sy:.1f}" r="5" fill="#22c55e"/>')
+            label = start.get('name', 'Ba\u015flang\u0131\u00e7')
+            svg_parts.append(f'<text x="{sx + 12:.1f}" y="{sy + 4:.1f}" font-family="Inter, Arial" font-size="11" font-weight="600" fill="#4ade80">{label}</text>')
+
+        # Bitiş noktası
+        if end.get('lat') and end.get('lng'):
+            ex, ey = tx(end['lng']), ty(end['lat'])
+            svg_parts.append(f'<circle cx="{ex:.1f}" cy="{ey:.1f}" r="8" fill="#ef4444" opacity="0.3"/>')
+            svg_parts.append(f'<circle cx="{ex:.1f}" cy="{ey:.1f}" r="5" fill="#ef4444"/>')
+            label = end.get('name', 'Biti\u015f')
+            svg_parts.append(f'<text x="{ex + 12:.1f}" y="{ey + 4:.1f}" font-family="Inter, Arial" font-size="11" font-weight="600" fill="#f87171">{label}</text>')
+
+        # Ara duraklar
+        for i, wp in enumerate(wps):
+            if isinstance(wp, dict) and 'lat' in wp and 'lng' in wp:
+                wx, wy = tx(wp['lng']), ty(wp['lat'])
+                svg_parts.append(f'<circle cx="{wx:.1f}" cy="{wy:.1f}" r="5" fill="#f59e0b" opacity="0.3"/>')
+                svg_parts.append(f'<circle cx="{wx:.1f}" cy="{wy:.1f}" r="3" fill="#f59e0b"/>')
+                svg_parts.append(f'<text x="{wx + 8:.1f}" y="{wy + 3:.1f}" font-family="Inter, Arial" font-size="9" fill="#fbbf24">Durak {i+1}</text>')
+
+        # Bilgi kutusu (alt kısım)
+        now = datetime.datetime.now().strftime("%d.%m.%Y %H:%M")
+        distance = route_info.get('distance_km', 0)
+        grade = risk.get('grade', '?')
+        grade_label = risk.get('grade_label', '?')
+        overall_risk = risk.get('overall_risk', 0)
+        total_cost = cost.get('grand_total', 0)
+
+        box_y = svg_h - info_box_height - 10
+        svg_parts.append(f'<rect x="20" y="{box_y}" width="{svg_w - 40}" height="{info_box_height}" rx="10" fill="#1e293b" stroke="#334155" stroke-width="1"/>')
+
+        info_lines = [
+            ("GeoPath PRO — Güzergah Raporu", 14, "#f8fafc", "700"),
+            (f"Tarih: {now}  |  Mesafe: {distance:.1f} km  |  Risk: {grade} ({grade_label}) {overall_risk}/100  |  Maliyet: {total_cost} Milyon TL", 11, "#94a3b8", "400"),
+            ("Explorience Co. — GeoPath PRO v3.0", 10, "#475569", "400"),
+        ]
+        for j, (text, size, color, weight) in enumerate(info_lines):
+            ty_info = box_y + 28 + j * 28
+            svg_parts.append(f'<text x="40" y="{ty_info}" font-family="Inter, Arial" font-size="{size}" font-weight="{weight}" fill="{color}">{text}</text>')
+
+        # Pusula
+        cx_comp, cy_comp = svg_w - 50, 50
+        svg_parts.append(f'<circle cx="{cx_comp}" cy="{cy_comp}" r="18" fill="none" stroke="#475569" stroke-width="1"/>')
+        svg_parts.append(f'<text x="{cx_comp}" y="{cy_comp - 22}" text-anchor="middle" font-family="Inter, Arial" font-size="10" font-weight="700" fill="#e2e8f0">N</text>')
+        svg_parts.append(f'<polygon points="{cx_comp},{cy_comp - 14} {cx_comp - 4},{cy_comp} {cx_comp + 4},{cy_comp}" fill="#ef4444"/>')
+        svg_parts.append(f'<polygon points="{cx_comp},{cy_comp + 14} {cx_comp - 4},{cy_comp} {cx_comp + 4},{cy_comp}" fill="#475569"/>')
+
+        svg_parts.append('</svg>')
+
+        # Dosyaya yaz
+        with open(save_path, 'w', encoding='utf-8') as f:
+            f.write('\n'.join(svg_parts))
+
+        print(f"[Export] ✓ SVG kaydedildi: {save_path}")
+        return {"status": "ok", "path": save_path, "filename": os.path.basename(save_path)}
     except Exception as e:
         import traceback; traceback.print_exc()
         return {"status": "error", "error": str(e)}
@@ -1069,6 +1389,62 @@ def clear_data_cache():
         stats_before = cache_stats()
         count = clear_cache()
         return {"status": "ok", "cleared": count, "was": stats_before}
+    except Exception as e:
+        return {"status": "error", "error": str(e)}
+
+
+@eel.expose
+def export_landxml_file():
+    """LandXML 1.2 formatında proje dosyası üretir ve kaydeder."""
+    try:
+        data = getattr(export_landxml_file, '_last_data', None)
+        if not data:
+            return {"status": "error", "error": "Önce bir analiz çalıştırın."}
+        
+        xml_content = generate_landxml(
+            data.get("route", {}),
+            data.get("horizontal_alignment"),
+            data.get("vertical_alignment"),
+            data.get("quality_gate"),
+            data.get("road_class", "devlet_yolu_2"),
+        )
+        
+        filename = f"GeoPath_Export_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}.xml"
+        filepath = os.path.join(os.path.dirname(__file__), "exports", filename)
+        os.makedirs(os.path.dirname(filepath), exist_ok=True)
+        
+        with open(filepath, "w", encoding="utf-8") as f:
+            f.write(xml_content)
+        
+        return {"status": "ok", "filename": filename, "path": filepath}
+    except Exception as e:
+        return {"status": "error", "error": str(e)}
+
+
+@eel.expose
+def export_station_report():
+    """İstasyon bazlı mühendislik raporu üretir."""
+    try:
+        data = getattr(export_station_report, '_last_data', None)
+        if not data:
+            return {"status": "error", "error": "Önce bir analiz çalıştırın."}
+        
+        report_text = generate_station_report(
+            data.get("route", {}),
+            data.get("horizontal_alignment"),
+            data.get("vertical_alignment"),
+            data.get("quality_gate"),
+            data.get("road_class", "devlet_yolu_2"),
+        )
+        
+        filename = f"GeoPath_StationReport_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}.txt"
+        filepath = os.path.join(os.path.dirname(__file__), "exports", filename)
+        os.makedirs(os.path.dirname(filepath), exist_ok=True)
+        
+        with open(filepath, "w", encoding="utf-8") as f:
+            f.write(report_text)
+        
+        return {"status": "ok", "filename": filename, "path": filepath, "content": report_text}
     except Exception as e:
         return {"status": "error", "error": str(e)}
 

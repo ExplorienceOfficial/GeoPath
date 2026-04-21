@@ -109,6 +109,9 @@ def collect_real_layers(bounds, grid_size, season="auto", progress_cb=None):
             vegetation = osm_result["vegetation"]
             landcover = osm_result.get("landcover", np.zeros((gs, gs)))
             flood_risk = osm_result.get("flood_risk", np.zeros((gs, gs)))
+            road_network = osm_result.get("road_network", np.zeros((gs, gs)))
+            existing_bridges = osm_result.get("bridges", [])
+            existing_tunnels = osm_result.get("tunnels", [])
 
             # DSİ tarzı taşkın modeli: flood_risk'i hidrolojiye ekle
             hydrology = np.clip(hydrology + flood_risk * 0.4, 0, 1)
@@ -117,6 +120,7 @@ def collect_real_layers(bounds, grid_size, season="auto", progress_cb=None):
             data_sources["settlement"] = "OpenStreetMap (ODbL)"
             data_sources["vegetation"] = "OpenStreetMap + CORINE Sınıflandırma (ODbL)"
             data_sources["landcover"] = "CORINE Tarzı OSM Arazi Sınıfı (ODbL)"
+            data_sources["road_network"] = "OpenStreetMap Karayolu Ağı (ODbL)"
             any_real = True
         else:
             raise ValueError("OSM boş sonuç döndü")
@@ -128,10 +132,14 @@ def collect_real_layers(bounds, grid_size, season="auto", progress_cb=None):
         vegetation = _synthetic_fallback("vegetation", gs, seed + 3)
         landcover = _synthetic_fallback("landcover", gs, seed + 6) * 0.3
         flood_risk = np.zeros((gs, gs))
+        road_network = np.zeros((gs, gs))
+        existing_bridges = []
+        existing_tunnels = []
         data_sources["hydrology"] = "Sentetik (fallback)"
         data_sources["settlement"] = "Sentetik (fallback)"
         data_sources["vegetation"] = "Sentetik (fallback)"
         data_sources["landcover"] = "Sentetik (fallback)"
+        data_sources["road_network"] = "Sentetik (fallback)"
 
     # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
     # 3. SİSMİK RİSK (USGS + AFAD)
@@ -223,8 +231,10 @@ def collect_real_layers(bounds, grid_size, season="auto", progress_cb=None):
 
     modified_layers = apply_seasonal_modifiers(pre_season_layers, season)
 
-    # Elevation'ı mevsimsel çarpandan muaf tut (fiziksel yükseklik değişmez)
+    # Elevation ve road_network'u mevsimsel çarpandan muaf tut
+    # (fiziksel yükseklik ve mevcut yollar mevsimle değişmez)
     modified_layers["elevation"] = elevation
+    modified_layers["road_network"] = road_network
 
     # Mevsim bilgisi
     season_info = get_season_warnings(season)
@@ -232,7 +242,7 @@ def collect_real_layers(bounds, grid_size, season="auto", progress_cb=None):
     print("─" * 60)
     # Sadece ana katmanları say (ara kayıtları sayma)
     main_layers = ["elevation", "slope", "hydrology", "settlement", "vegetation",
-                   "landcover", "seismic", "soil", "fire"]
+                   "landcover", "seismic", "soil", "fire", "road_network"]
     real_count = 0
     total_count = 0
     for key in main_layers:
@@ -252,5 +262,7 @@ def collect_real_layers(bounds, grid_size, season="auto", progress_cb=None):
         "season_info": season_info,
         "data_sources": data_sources,
         "real_data_used": any_real,
+        "bridges": existing_bridges,
+        "tunnels": existing_tunnels,
     }
 

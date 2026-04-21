@@ -530,40 +530,40 @@ def _explain_data_sources(data_sources):
 
 
 def _explain_cost(route, layer_costs):
-    """Maliyet hesaplamasının mantıksal gerekçesini üretir."""
+    """Maliyet hesaplamasının mantıksal gerekçesini üretir (KGM birim fiyat tabanlı)."""
     risk_score = route.get("risk_score", 0)
     distance_km = route.get("distance_km", 0)
     cost_tl = route.get("cost_million_tl", 0)
     max_slope = route.get("max_slope_pct", 0)
-
-    difficulty = (risk_score / 100) * 0.5 + 0.5
-    base_cost = 24.5  # M₺/km
+    road_usage = route.get("road_usage_ratio", 0)
+    on_road_km = route.get("on_road_km", 0)
+    off_road_km = route.get("off_road_km", 0)
 
     explanations = []
 
     # Temel maliyet açıklaması
     explanations.append({
-        "title": "Baz Maliyet Hesabı",
+        "title": "KGM 2026 Birim Fiyat Cetveli",
         "icon": "calculate",
         "text": (
-            f"KGM 2024/2025 Birim Fiyat Kitabı'na göre, çift şeritli devlet yolu inşaatının "
-            f"baz maliyeti km başına {base_cost} Milyon ₺'dir. "
-            f"Bu rakam toprak işleri, asfalt, köprüler, drenaj ve işaretleme gibi "
-            f"tüm temel kalemleri içerir."
+            f"Maliyet, KGM Birim Fiyat Cetveli'ne göre hesaplanmıştır. "
+            f"Rehabilitasyon (mevcut yol): 5.8 M₺/km (Poz 04.xxx), "
+            f"Yeni inşaat: 40.7 M₺/km (Poz 04.xxx). "
+            f"Yapay zorluk çarpanı kullanılmamıştır."
         ),
     })
 
-    # Zorluk çarpanı
-    explanations.append({
-        "title": "Arazi Zorluk Çarpanı",
-        "icon": "tune",
-        "text": (
-            f"Risk skoru ({risk_score}/100) üzerinden hesaplanan arazi zorluk çarpanı: "
-            f"**{difficulty:.2f}x**. Bu çarpan, risk skoru yükseldikçe maliyet kalemlerini "
-            f"(kazı-dolgu, köprü, istinat, kamulaştırma) orantılı olarak artırır. "
-            f"Her %10'luk risk artışı, maliyeti yaklaşık %5 yükseltir."
-        ),
-    })
+    # Yol kullanım oranı
+    if road_usage > 0:
+        explanations.append({
+            "title": "Mevcut Yol Kullanım Oranı",
+            "icon": "road",
+            "text": (
+                f"Güzergahın **%{round(road_usage*100)}'i** mevcut yol üzerindedir "
+                f"({on_road_km:.1f} km rehab + {off_road_km:.1f} km yeni inşaat). "
+                f"Mevcut yol kullanımı maliyeti 7 kat düşürmektedir (5.8 vs 40.7 M₺/km)."
+            ),
+        })
 
     # Eğim etkisi
     if max_slope > 8:
@@ -572,8 +572,7 @@ def _explain_cost(route, layer_costs):
             "icon": "trending_up",
             "text": (
                 f"Maks eğim %{max_slope} ile KGM standardını (%8) aştığından, "
-                f"viyadük/tünel ve ağır kazı-dolgu kalemleri devreye girdi. "
-                f"Bu tür yapılar, normal yol maliyetinin 3-5 katına çıkabilir."
+                f"tünel (180 M₺/km) veya derin yarma/dolgu (18 M₺/km ek) kalemleri devreye girdi."
             ),
         })
 
@@ -583,9 +582,8 @@ def _explain_cost(route, layer_costs):
         "title": "Toplam Maliyet",
         "icon": "payments",
         "text": (
-            f"**{distance_km:.1f} km** × zorluk çarpanı → Toplam: **{cost_tl} Milyon ₺** "
-            f"(km başına {per_km:.1f} M₺). Not: Proje yönetimi (%8) ve beklenmeyen "
-            f"giderler (%12) dahildir."
+            f"**{distance_km:.1f} km** → Toplam: **{cost_tl} Milyon ₺** "
+            f"(km başına {per_km:.1f} M₺)."
         ),
     })
 

@@ -29,15 +29,17 @@ def analyze_route(path, layers, weights, bounds, grid_size):
     """
     Rota yolunu detaylı analiz eder.
     Tüm puanlar, katmanlardaki GERÇEK VERİDEN hesaplanır.
+    Maliyet hesabı mevcut yol kullanım oranına göre ayrışır (rehab vs yeni inşaat).
     
     Returns: dict (distance_km, max_slope_pct, risk_score, cost_tl, 
-                   elevation_profile, layer_costs, layer_averages)
+                   elevation_profile, layer_costs, road_usage_ratio)
     """
     if not path or len(path) < 2:
         return None
 
     elevation = layers["elevation"]
     slope = layers["slope"]
+    road_network = layers.get("road_network", None)
     gs = grid_size
 
     # ── 1. MESAFE HESABI ──
@@ -67,11 +69,18 @@ def analyze_route(path, layers, weights, bounds, grid_size):
         else:
             total_descent += abs(diff)
 
-    # Maks eğim yüzdesi (gerçek eğim verisinden)
-    max_slope = 0.0
-    for i in indices:
-        max_slope = max(max_slope, float(slope[path[i][0], path[i][1]]))
-    max_slope_pct = round(max_slope * 45, 1)
+    # Maks eğim yüzdesi (gerçek fiziksel hesaba göre: dy/dx * 100)
+    real_max_grade_pct = 0.0
+    for i in range(1, len(path)):
+        dz = abs(float(elevation[path[i][0], path[i][1]]) - float(elevation[path[i-1][0], path[i-1][1]]))
+        dx_km = cumulative_dist[i] - cumulative_dist[i-1]
+        dx_m = dx_km * 1000.0
+        if dx_m > 0:
+            grade_pct = (dz / dx_m) * 100.0
+            if grade_pct > real_max_grade_pct:
+                real_max_grade_pct = grade_pct
+                
+    max_slope_pct = round(real_max_grade_pct, 1)
 
     # ── 3. KATMAN BAZLI GERÇEK RİSK HESABI ──
     # Her katman için rota boyunca GERÇEK ortalama değer
@@ -117,10 +126,25 @@ def analyze_route(path, layers, weights, bounds, grid_size):
     # 0-100 arasına ölçeklendir
     risk_score = min(100, max(0, round(weighted_risk * 120)))
 
-    # ── 5. TAHMİNİ İNŞAAT MALİYETİ (KGM tabanlı) ──
-    difficulty = (risk_score / 100) * 0.5 + 0.5
-    base_cost_per_km = 24.5  # Milyon ₺ (KGM 2024/2025 çift şeritli yol)
-    cost_tl = round(total_km * base_cost_per_km * difficulty, 1)
+    # ── 5. TAHMİNİ İNŞAAT MALİYETİ (Yol Kullanım Oranına Göre) ──
+    # Mevcut yol üzerindeki hücrelerin oranını hesapla
+    on_road_count = 0
+    if road_network is not None:
+        for p in path:
+            y, x = p
+            y_min = max(0, y - 1); y_max = min(gs, y + 2)
+            x_min = max(0, x - 1); x_max = min(gs, x + 2)
+            if np.max(road_network[y_min:y_max, x_min:x_max]) > 0.15:
+                on_road_count += 1
+    
+    road_usage_ratio = on_road_count / n if n > 0 else 0
+    
+    # Maliyet: KGM 2026 Birim Fiyat Cetveli (yapay zorluk çarpanı yok)
+    #   Yol üzerindeki km → rehabilitasyon: 5.8 M₺/km (KGM Poz 04.xxx)
+    #   Yol dışındaki km → yeni inşaat:    40.7 M₺/km (KGM Poz 04.xxx)
+    on_road_km = total_km * road_usage_ratio
+    off_road_km = total_km * (1 - road_usage_ratio)
+    cost_tl = round(on_road_km * 5.8 + off_road_km * 40.7, 1)
 
     # ── 6. LAT/LNG ROTA KOORDİNATLARI ──
     coords = []
@@ -143,4 +167,8 @@ def analyze_route(path, layers, weights, bounds, grid_size):
         "layer_costs": layer_costs,
         "total_ascent_m": round(total_ascent, 0),
         "total_descent_m": round(total_descent, 0),
+        "settlement_impact": layer_costs.get("settlement", {}).get("score", 0),
+        "road_usage_ratio": round(road_usage_ratio, 3),
+        "on_road_km": round(on_road_km, 2),
+        "off_road_km": round(off_road_km, 2),
     }
