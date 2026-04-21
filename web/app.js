@@ -13,6 +13,23 @@ window.addEventListener('load', () => {
         s.style.opacity = '0';
         setTimeout(() => { s.style.display = 'none'; }, 1000);
     }, 2800);
+
+    // ── USER SESSION DISPLAY ──
+    try {
+        const user = JSON.parse(sessionStorage.getItem('geopath_user') || '{}');
+        const nameEl = document.getElementById('user-display-name');
+        const avatarEl = document.getElementById('user-avatar');
+        if (nameEl && user.display_name) nameEl.textContent = user.display_name;
+        if (avatarEl && user.username) avatarEl.textContent = user.username.charAt(0).toUpperCase();
+    } catch (e) { /* ignore */ }
+});
+
+// ── LOGOUT ──
+document.getElementById('btn-logout')?.addEventListener('click', () => {
+    if (confirm('Çıkış yapmak istediğinize emin misiniz?')) {
+        sessionStorage.removeItem('geopath_user');
+        window.location.href = '/auth/login.html';
+    }
 });
 
 // ═══════════════════════════════════════════
@@ -131,7 +148,7 @@ const layerImg = document.querySelector('.layer-preview-img');
 if (layerBtn) {
     // Show/hide panel with hover/click
     layerBtn.addEventListener('mouseenter', () => layerPanel.classList.remove('layer-panel-hidden'));
-    
+
     // Hide panel when mouse leaves the wrapper
     document.getElementById('layer-control-wrapper').addEventListener('mouseleave', () => {
         layerPanel.classList.add('layer-panel-hidden');
@@ -141,9 +158,9 @@ if (layerBtn) {
         b.addEventListener('click', () => {
             const k = b.dataset.t; if (k === curTile) return;
             map.removeLayer(tiles[curTile]); tiles[k].addTo(map); curTile = k;
-            document.querySelectorAll('.lp-item').forEach(x => x.classList.remove('active')); 
+            document.querySelectorAll('.lp-item').forEach(x => x.classList.remove('active'));
             b.classList.add('active');
-            
+
             // Update preview button text and icon strictly based on the newly active layer
             if (k === 'voyager') {
                 layerImg.className = 'layer-preview-img lp-satellite';
@@ -236,18 +253,18 @@ function setupAC(inp, sugId, which) {
     inp.addEventListener('input', () => {
         clearTimeout(searchTimer); const q = inp.value.trim();
         if (q.length < 2) { sug.classList.remove('vis'); return; }
-        
+
         // Klasik loading state
         sug.innerHTML = '<div class="sg-it"><span class="material-icons-round spin" style="font-size:14px; color:var(--t3);">sync</span><span style="color:var(--t3)">Aranıyor...</span></div>';
         sug.classList.add('vis');
-        
+
         searchTimer = setTimeout(async () => {
             try {
-                const res = await eel.search_address(q)(); 
+                const res = await eel.search_address(q)();
                 sug.innerHTML = '';
-                if (!res || !res.length) { 
+                if (!res || !res.length) {
                     sug.innerHTML = '<div class="sg-it" style="color:var(--t3);"><span class="material-icons-round">error_outline</span>Sonuç bulunamadı</div>';
-                    return; 
+                    return;
                 }
                 res.forEach(r => {
                     const d = document.createElement('div'); d.className = 'sg-it';
@@ -258,9 +275,9 @@ function setupAC(inp, sugId, which) {
                         if (which === 'start') setStart({ lat: r.lat, lng: r.lng });
                         else setEnd({ lat: r.lat, lng: r.lng });
                     }); sug.appendChild(d);
-                }); 
-            } catch (e) { 
-                console.error(e); 
+                });
+            } catch (e) {
+                console.error(e);
                 sug.innerHTML = '<div class="sg-it" style="color:var(--red);"><span class="material-icons-round">wifi_off</span>Bağlantı hatası</div>';
             }
         }, 400); // 400ms debounce (API'yi yormamak için)
@@ -385,7 +402,7 @@ function placeWaypointMarker(idx) {
         icon: mkWpIcon(idx + 1),
         draggable: true
     }).addTo(map);
-    
+
     // Sol tık ile durağı (waypoint) kaldır
     wp.marker.on('click', (e) => {
         L.DomEvent.stopPropagation(e);
@@ -514,6 +531,41 @@ if (seasonSelect) {
     seasonSelect.addEventListener('change', () => {
         const s = seasonSelect.value;
         if (seasonIcon) seasonIcon.textContent = SEASON_ICONS[s] || 'wb_sunny';
+        // Sync to toolbar
+        const tb = document.getElementById('season-select-tb');
+        if (tb) {
+            tb.value = s;
+            const wrapper = tb.parentElement;
+            const label = wrapper.querySelector('.cs-trigger .label');
+            if (label) label.textContent = tb.options[tb.selectedIndex].text;
+            wrapper.querySelectorAll('.cs-option').forEach(opt => {
+                opt.classList.toggle('selected', opt.textContent === label.textContent);
+            });
+        }
+    });
+}
+
+// Global sync function for toolbar -> settings panel
+window.syncSettings = function (type, val) {
+    if (type === 'season') {
+        const sel = document.getElementById('season-select');
+        if (sel) { sel.value = val; sel.dispatchEvent(new Event('change')); }
+    } else if (type === 'profile') {
+        const sel = document.getElementById('profile-select');
+        if (sel) { sel.value = val; sel.dispatchEvent(new Event('change')); }
+    }
+};
+
+const profileSelect = document.getElementById('profile-select');
+if (profileSelect) {
+    profileSelect.addEventListener('change', () => {
+        const tb = document.getElementById('profile-select-tb');
+        if (tb) {
+            tb.value = profileSelect.value;
+            const wrapper = tb.parentElement;
+            const label = wrapper.querySelector('.cs-trigger .label');
+            if (label) label.textContent = tb.options[tb.selectedIndex].text;
+        }
     });
 }
 
@@ -541,23 +593,31 @@ anaBtn.addEventListener('click', async () => {
     const loadingOverlay = document.createElement('div');
     loadingOverlay.id = 'analysis-loading';
     loadingOverlay.innerHTML = `
-        <div class="al-content">
-            <div class="al-spinner"></div>
-            <div class="al-title">Güzergah Analizi Yapılıyor</div>
-            <div class="al-status" id="al-status-text">Veriler toplanıyor...</div>
-            <div class="al-bar"><div class="al-bar-fill"></div></div>
+        <div class="al-container">
+            <div class="al-icon-ring">
+                <span class="material-icons-round al-pulse-icon">satellite_alt</span>
+            </div>
+            <div class="al-text-group">
+                <div class="al-title">Güzergah Analizi Yapılıyor</div>
+                <div class="al-status" id="al-status-text">Veriler toplanıyor...</div>
+            </div>
+            <div class="al-loader-line">
+                <div class="al-loader-runner"></div>
+            </div>
         </div>
     `;
     document.body.appendChild(loadingOverlay);
 
     // Collect all waypoints with coords
     const wpCoords = waypoints.filter(wp => wp.coords).map(wp => wp.coords);
-    const season = seasonSelect ? seasonSelect.value : 'auto';
+    const season = document.getElementById('season-select')?.value || 'auto';
     const profile = document.getElementById('profile-select')?.value || 'balanced';
     const roadClass = document.getElementById('road-class-select')?.value || 'auto';
+    const slopeLimit = parseFloat(document.getElementById('slope-limit-input')?.value || 8);
 
     try {
-        const r = await eel.run_analysis(startCoords, endCoords, wpCoords, season, profile, roadClass)();
+        const lanes = parseInt(document.getElementById('lanes-select-tb')?.value || 2);
+        const r = await eel.run_analysis(startCoords, endCoords, wpCoords, season, profile, roadClass, lanes, slopeLimit)();
 
         // Loading overlay'i kaldır
         const lo = document.getElementById('analysis-loading');
@@ -606,6 +666,11 @@ anaBtn.addEventListener('click', async () => {
             // KGM Dijital İkiz panellerini doldur
             if (typeof renderKGMPanels === 'function') renderKGMPanels(r);
 
+            // Eğim profili (boykesit) grafiğini göster
+            if (r.elevation_profile && typeof showElevationProfile === 'function') {
+                showElevationProfile(r.elevation_profile);
+            }
+
             // Sonuçları global'de sakla (karşılaştırma & dışa aktarma için)
             window._lastAnalysisResult = r;
             window._lastStart = startCoords;
@@ -620,6 +685,10 @@ anaBtn.addEventListener('click', async () => {
             if (document.hidden && 'Notification' in window && Notification.permission === 'granted') {
                 new Notification('GeoPath PRO', { body: 'Güzergah analizi tamamlandı!', icon: 'assets/terrain/icon.png' });
             }
+
+            // Show the FAB
+            const fab = document.getElementById('route-edit-fab');
+            if (fab) fab.classList.remove('hidden');
         } else { toast(r.error || 'Hata', 'err'); }
     } catch (e) {
         console.error(e); toast('Bağlantı hatası', 'err');
@@ -632,50 +701,66 @@ anaBtn.addEventListener('click', async () => {
 // ═══════════════════════════════════════════
 // LANE & REGION PLANNER
 // ═══════════════════════════════════════════
-const editLanesBtn = document.getElementById('edit-lanes-btn');
+// UI Elements
+const fabRoute = document.getElementById('fab-edit-route');
+const fabLanes = document.getElementById('fab-edit-lanes');
+const routeFab = document.getElementById('route-edit-fab');
+
 const laneEditBar = document.getElementById('lane-edit-bar');
 const leDoneBtn = document.getElementById('le-done-btn');
 const leCancelBtn = document.getElementById('le-cancel-btn');
 
 let isLaneMode = false;
-let laneSplitIndices = []; // Indices of originalRouteCoords where splits occur
-let laneSegmentLanes = []; // Lane counts for each segment
+let laneSplitIndices = [];
+let laneSegmentLanes = [];
+let laneSegmentSlopes = [];
 let lanePolylines = [];
 let laneSplitMarkers = [];
 let laneLabelMarkers = [];
 
-editLanesBtn.addEventListener('click', () => {
-    if (!routeLayer || !window.GEO.data) {
-        toast('Önce bir rota analizi yapın', 'err');
-        return;
-    }
-    if (isEditMode) exitEditMode(false);
-    if (isLaneMode) {
-        exitLaneMode(false);
-    } else {
-        enterLaneMode();
-    }
-});
+// MODAL VARS
+let currentSegmentIndex = null;
+const scmPanel = document.getElementById('segment-config-modal');
+const lVal = document.getElementById('scm-lane-val');
+const sVal = document.getElementById('scm-slope-val');
+
+if (fabLanes) {
+    fabLanes.addEventListener('click', () => {
+        if (!routeLayer || !window.GEO.data) return toast('Önce bir rota analizi yapın', 'err');
+        if (isEditMode) exitEditMode(false);
+        if (isLaneMode) exitLaneMode(false); else enterLaneMode();
+    });
+}
 
 function enterLaneMode() {
     isLaneMode = true;
-    editLanesBtn.classList.add('active');
+    
     laneEditBar.classList.remove('hidden');
     wpPanel.classList.add('hidden');
     document.querySelectorAll('.fp').forEach(p => p.classList.remove('open'));
-    document.querySelectorAll('.ib-btn[data-fp]').forEach(b => b.classList.remove('active'));
+
+    const lg = document.getElementById('lane-legend');
+    if (lg) {
+        lg.innerHTML = '<div class="ll-title"><span class="material-icons-round">palette</span> Şerit Renkleri</div>';
+        for (let i = 1; i <= 7; i++) {
+            lg.innerHTML += `<div class="ll-item"><div class="ll-swatch" style="background:${LANE_COLORS[i]};"></div><span>${i} Şerit</span></div>`;
+        }
+        lg.classList.remove('hidden');
+    }
 
     const coords = window.GEO.data.route.coords;
     if (!originalRouteCoords) originalRouteCoords = coords;
-    
+
     // Initial splits
     laneSplitIndices = [0, coords.length - 1];
-    
+
     if (window.GEO.data.lanesConfig) {
         laneSplitIndices = [...window.GEO.data.lanesConfig.indices];
         laneSegmentLanes = [...window.GEO.data.lanesConfig.lanes];
+        laneSegmentSlopes = window.GEO.data.lanesConfig.slopes ? [...window.GEO.data.lanesConfig.slopes] : Array(laneSplitIndices.length - 1).fill(8);
     } else {
         laneSegmentLanes = [2]; // Default 2
+        laneSegmentSlopes = [8]; // Default 8 max slope
     }
 
     routeLayer.setStyle({ opacity: 0 });
@@ -685,12 +770,15 @@ function enterLaneMode() {
 
 function exitLaneMode(apply) {
     isLaneMode = false;
-    editLanesBtn.classList.remove('active');
     laneEditBar.classList.add('hidden');
-    
+    if (scmPanel) scmPanel.classList.add('hidden'); // Ensure modal is closed
+
+    const lg = document.getElementById('lane-legend');
+    if (lg) lg.classList.add('hidden');
+
     clearLaneRender();
     routeLayer.setStyle({ opacity: 0.85 });
-    
+
     if (apply) {
         toast('Şerit maliyetleri hesaplanıyor...', 'inf');
         calculateLaneCost();
@@ -700,112 +788,228 @@ function exitLaneMode(apply) {
 leDoneBtn.addEventListener('click', () => exitLaneMode(true));
 leCancelBtn.addEventListener('click', () => exitLaneMode(false));
 
+let laneSelectionStart = null;
+let laneSelectionEnd = null;
+let laneHighlightPolyline = null;
+
 function clearLaneRender() {
     lanePolylines.forEach(p => map.removeLayer(p));
     laneSplitMarkers.forEach(m => map.removeLayer(m));
     laneLabelMarkers.forEach(m => map.removeLayer(m));
+    if (laneHighlightPolyline) { map.removeLayer(laneHighlightPolyline); laneHighlightPolyline = null; }
     lanePolylines = [];
     laneSplitMarkers = [];
     laneLabelMarkers = [];
+    laneSelectionStart = null;
+    laneSelectionEnd = null;
 }
 
-const LANE_COLORS = { 1: '#94a3b8', 2: '#38bdf8', 4: '#34d399', 6: '#fbbf24', 8: '#f43f5e' };
+const LANE_COLORS = { 
+    1: '#94a3b8', 2: '#38bdf8', 3: '#4ade80', 
+    4: '#34d399', 5: '#facc15', 6: '#fb923c', 7: '#f43f5e' 
+};
 
 function renderLaneSegments() {
     clearLaneRender();
+    if (scmPanel) scmPanel.classList.add('hidden');
     const coords = originalRouteCoords;
-    
-    for (let i = 1; i < laneSplitIndices.length - 1; i++) {
-        const idx = laneSplitIndices[i];
-        const latlng = [coords[idx][0], coords[idx][1]];
-        
-        const m = L.marker(latlng, {
-            icon: L.divIcon({
-                className: '',
-                html: '<div class="lane-split-node" title="Bölmeyi kaldır">&times;</div>',
-                iconSize: [20, 20], iconAnchor: [10, 10]
-            })
-        }).addTo(map);
-        
-        m.on('click', (e) => {
-            L.DomEvent.stopPropagation(e);
-            laneSplitIndices.splice(i, 1);
-            laneSegmentLanes.splice(i, 1);
-            renderLaneSegments();
-        });
-        laneSplitMarkers.push(m);
-    }
-    
+
+// Split nodes visually removed to prefer range selection
+
     for (let i = 0; i < laneSplitIndices.length - 1; i++) {
         const startIdx = laneSplitIndices[i];
         const endIdx = laneSplitIndices[i + 1];
-        
+
         const segCoords = coords.slice(startIdx, endIdx + 1).map(c => [c[0], c[1]]);
         const lanes = laneSegmentLanes[i] || 2;
+        const slope = laneSegmentSlopes[i] || 8;
         const color = LANE_COLORS[lanes] || '#0ea5e9';
-        
+
         const line = L.polyline(segCoords, {
             color: color, weight: 6, opacity: 0.9, lineJoin: 'round', className: 'lane-segment-line'
         }).addTo(map);
-        
+
         line.on('click', (e) => {
             L.DomEvent.stopPropagation(e);
             let closestDist = Infinity, closestIdx = startIdx;
-            for (let j = startIdx + 1; j < endIdx; j++) {
+            for (let j = startIdx; j <= endIdx; j++) {
                 const pt = L.latLng(coords[j][0], coords[j][1]);
                 const d = pt.distanceTo(e.latlng);
                 if (d < closestDist) { closestDist = d; closestIdx = j; }
             }
-            if (closestIdx !== startIdx && closestIdx !== endIdx) {
-                laneSplitIndices.splice(i + 1, 0, closestIdx);
-                laneSegmentLanes.splice(i + 1, 0, lanes);
-                renderLaneSegments();
+            
+            if (laneSelectionStart === null) {
+                laneSelectionStart = closestIdx;
+                toast('1. Nokta seçildi. Şimdi bitiş noktasını seçin.', 'inf');
+            } else {
+                laneSelectionEnd = closestIdx;
+                const idx1 = Math.min(laneSelectionStart, laneSelectionEnd);
+                const idx2 = Math.max(laneSelectionStart, laneSelectionEnd);
+                
+                if (laneHighlightPolyline) map.removeLayer(laneHighlightPolyline);
+                const rangeCoords = coords.slice(idx1, idx2 + 1).map(c => [c[0], c[1]]);
+                laneHighlightPolyline = L.polyline(rangeCoords, {color: '#fff', weight: 8, opacity: 0.9, dashArray: '10, 15'}).addTo(map);
+                
+                openSegmentModalForRange(idx1, idx2);
             }
         });
         lanePolylines.push(line);
-        
+
         const midIdx = startIdx + Math.floor((endIdx - startIdx) / 2);
         const midLatlng = [coords[midIdx][0], coords[midIdx][1]];
-        
+
         const lbl = L.marker(midLatlng, {
             icon: L.divIcon({
                 className: '',
-                html: `<div class="lane-label" style="background:${color}">${lanes} Şerit ▼</div>`,
-                iconSize: [80, 24], iconAnchor: [40, 12]
+                html: `<div style="background:${color}; width:28px; height:28px; border-radius:50%; display:flex; align-items:center; justify-content:center; border:2px solid #fff; box-shadow:0 4px 10px rgba(0,0,0,0.3); color:#fff; cursor:pointer;" title="Ayarları Düzenle">⚙️</div>`,
+                iconSize: [28, 28], iconAnchor: [14, 14]
             })
         }).addTo(map);
-        
+
         lbl.on('click', (e) => {
             L.DomEvent.stopPropagation(e);
-            const nextMap = { 1:2, 2:4, 4:6, 6:8, 8:1 };
-            laneSegmentLanes[i] = nextMap[lanes] || 2;
-            renderLaneSegments();
+            laneSelectionStart = startIdx;
+            laneSelectionEnd = endIdx;
+            if (laneHighlightPolyline) map.removeLayer(laneHighlightPolyline);
+            const rangeCoords = coords.slice(startIdx, endIdx + 1).map(c => [c[0], c[1]]);
+            laneHighlightPolyline = L.polyline(rangeCoords, {color: '#fff', weight: 8, opacity: 0.9, dashArray: '10, 15'}).addTo(map);
+            openSegmentModalForRange(startIdx, endIdx);
         });
         laneLabelMarkers.push(lbl);
     }
 }
 
+// Modal Logic
+function openSegmentModalForRange(start, end) {
+    currentSegmentIndex = { start, end };
+    
+    const mid = start + Math.floor((end - start)/2);
+    let existingLanes = 2, existingSlope = 8;
+    for (let i = 0; i < laneSplitIndices.length - 1; i++) {
+        if (mid >= laneSplitIndices[i] && mid <= laneSplitIndices[i+1]) {
+            existingLanes = laneSegmentLanes[i] || 2;
+            existingSlope = laneSegmentSlopes[i] || 8;
+            break;
+        }
+    }
+    
+    lVal.textContent = existingLanes;
+    sVal.textContent = (existingSlope) + '%';
+    scmPanel.classList.remove('hidden');
+}
+
+document.getElementById('scm-close')?.addEventListener('click', () => {
+    scmPanel.classList.add('hidden');
+    if (laneHighlightPolyline) { map.removeLayer(laneHighlightPolyline); laneHighlightPolyline = null; }
+    laneSelectionStart = null;
+    laneSelectionEnd = null;
+    currentSegmentIndex = null;
+});
+document.getElementById('scm-lane-dec')?.addEventListener('click', () => {
+    let v = parseInt(lVal.textContent);
+    if (v > 1) lVal.textContent = v - 1;
+});
+document.getElementById('scm-lane-inc')?.addEventListener('click', () => {
+    let v = parseInt(lVal.textContent);
+    if (v < 7) lVal.textContent = v + 1;
+});
+document.getElementById('scm-slope-dec')?.addEventListener('click', () => {
+    let v = parseInt(sVal.textContent);
+    if (v > 3) sVal.textContent = (v - 1) + '%';
+});
+document.getElementById('scm-slope-inc')?.addEventListener('click', () => {
+    let v = parseInt(sVal.textContent);
+    if (v < 25) sVal.textContent = (v + 1) + '%';
+});
+document.getElementById('scm-apply')?.addEventListener('click', () => {
+    if (typeof currentSegmentIndex === 'object' && currentSegmentIndex !== null) {
+        const { start, end } = currentSegmentIndex;
+        const newLanes = parseInt(lVal.textContent);
+        const newSlope = parseInt(sVal.textContent);
+        
+        applySettingsToRange(start, end, newLanes, newSlope);
+        
+        scmPanel.classList.add('hidden');
+        renderLaneSegments();
+    }
+});
+
+function applySettingsToRange(startIdx, endIdx, lanes, slope) {
+    const coords = originalRouteCoords;
+    const pLanes = Array(coords.length).fill(2);
+    const pSlopes = Array(coords.length).fill(8);
+
+    for (let i = 0; i < laneSplitIndices.length - 1; i++) {
+        const s = laneSplitIndices[i];
+        const e = laneSplitIndices[i+1];
+        const l = laneSegmentLanes[i] || 2;
+        const sl = laneSegmentSlopes[i] || 8;
+        for (let j = s; j <= e; j++) {
+            pLanes[j] = l;
+            pSlopes[j] = sl;
+        }
+    }
+
+    for (let j = startIdx; j <= endIdx; j++) {
+        pLanes[j] = lanes;
+        pSlopes[j] = slope;
+    }
+
+    laneSplitIndices = [0];
+    laneSegmentLanes = [];
+    laneSegmentSlopes = [];
+
+    let currentLanes = pLanes[0];
+    let currentSlope = pSlopes[0];
+
+    for (let i = 1; i < coords.length; i++) {
+        if (pLanes[i] !== currentLanes || pSlopes[i] !== currentSlope) {
+            laneSplitIndices.push(i);
+            laneSegmentLanes.push(currentLanes);
+            laneSegmentSlopes.push(currentSlope);
+            currentLanes = pLanes[i];
+            currentSlope = pSlopes[i];
+        }
+    }
+    
+    laneSplitIndices.push(coords.length - 1);
+    laneSegmentLanes.push(currentLanes);
+    laneSegmentSlopes.push(currentSlope);
+}
+
+document.getElementById('fab-toggle-graph')?.addEventListener('click', () => {
+    const ep = document.getElementById('elev-profile');
+    if (ep) {
+        if (ep.classList.contains('hidden')) {
+            ep.classList.remove('hidden');
+        } else {
+            ep.classList.add('hidden');
+        }
+    }
+});
+
 async function calculateLaneCost() {
     const coords = originalRouteCoords;
     const segments = [];
-    
+
     for (let i = 0; i < laneSplitIndices.length - 1; i++) {
         const startIdx = laneSplitIndices[i];
         const endIdx = laneSplitIndices[i + 1];
         let dMs = 0;
         for (let j = startIdx; j < endIdx; j++) {
             const p1 = L.latLng(coords[j][0], coords[j][1]);
-            const p2 = L.latLng(coords[j+1][0], coords[j+1][1]);
+            const p2 = L.latLng(coords[j + 1][0], coords[j + 1][1]);
             dMs += p1.distanceTo(p2);
         }
         segments.push({
             distance_km: Math.max(0.001, dMs / 1000.0),
-            lanes: laneSegmentLanes[i] || 2
+            lanes: laneSegmentLanes[i] || 2,
+            max_slope: laneSegmentSlopes[i] || 8
         });
     }
-    
-    window.GEO.data.lanesConfig = { indices: laneSplitIndices, lanes: laneSegmentLanes, segments };
-    
+
+    window.GEO.data.lanesConfig = { indices: laneSplitIndices, lanes: laneSegmentLanes, slopes: laneSegmentSlopes, segments };
+
     try {
         const res = await eel.recalculate_cost(window.GEO.data.route, 2, segments)();
         if (res.status === 'success') {
@@ -818,7 +1022,7 @@ async function calculateLaneCost() {
         } else {
             toast('Maliyet hesaplanırken hata oluştu.', 'err');
         }
-    } catch(e) {
+    } catch (e) {
         console.error(e);
         toast('Hata', 'err');
     }
@@ -827,164 +1031,183 @@ async function calculateLaneCost() {
 // ═══════════════════════════════════════════
 // ROUTE EDITING
 // ═══════════════════════════════════════════
-const editRouteBtn = document.getElementById('edit-route-btn');
 const routeEditBar = document.getElementById('route-edit-bar');
 const reDoneBtn = document.getElementById('re-done-btn');
 const reCancelBtn = document.getElementById('re-cancel-btn');
 
-editRouteBtn.addEventListener('click', () => {
-    if (!routeLayer || !window.GEO.data) {
-        toast('Önce bir rota analizi yapın', 'err');
-        return;
-    }
-    if (isEditMode) {
-        exitEditMode(false);
-    } else {
-        enterEditMode();
-    }
-});
+if (fabRoute) {
+    fabRoute.addEventListener('click', () => {
+        if (!routeLayer || !window.GEO.data) return toast('Önce bir rota analizi yapın', 'err');
+        if (isLaneMode) exitLaneMode(false);
+        if (isEditMode) exitEditMode(false); else enterEditMode();
+    });
+}
+
+// ── GHOST LINE (Original route shadow) ──
+let ghostLine = null;
+// ── EDIT POLYLINE (Draggable copy) ──
+let editLine = null;
+let editDragging = false;
+let editDragIdx = -1;
+let editCoords = []; // Working copy of coordinates
 
 function enterEditMode() {
     isEditMode = true;
-    editRouteBtn.classList.add('active');
+    if (routeFab) routeFab.classList.add('hidden');
     routeEditBar.classList.remove('hidden');
-    // Close waypoint panel
     wpPanel.classList.add('hidden');
-    // Close floating panels
     document.querySelectorAll('.fp').forEach(p => p.classList.remove('open'));
     document.querySelectorAll('.ib-btn[data-fp]').forEach(b => b.classList.remove('active'));
 
     // Store original coords for undo
     originalRouteCoords = routeLayer.getLatLngs().map(ll => [ll.lat, ll.lng]);
 
-    // Make polyline editable by adding drag handles
-    makeRouteEditable();
-    toast('Rota düzenleme modu aktif — yolu sürükleyerek düzenleyin', 'inf');
+    // ── GHOST LINE: Dashed original route ──
+    ghostLine = L.polyline(
+        originalRouteCoords.map(c => [c[0], c[1]]),
+        { color: '#94a3b8', weight: 3, opacity: 0.5, dashArray: '8 6', interactive: false, className: 'ghost-route' }
+    ).addTo(map);
+
+    // ── EDITABLE LINE: Thick, interactive copy ──
+    editCoords = originalRouteCoords.map(c => L.latLng(c[0], c[1]));
+    routeLayer.setStyle({ opacity: 0 }); // Hide the real route
+
+    editLine = L.polyline(editCoords, {
+        color: '#0ea5e9', weight: 6, opacity: 1.0, className: 'edit-route-line'
+    }).addTo(map);
+
+    // ── MOUSE INTERACTION on Edit Line ──
+    editLine.on('mousedown', onEditLineMouseDown);
+    map.on('mousemove', onEditLineMouseMove);
+    map.on('mouseup', onEditLineMouseUp);
+
+    map.getContainer().style.cursor = 'grab';
+    toast('Yolun herhangi bir noktasını tut-çek-bırak ile düzenleyin', 'inf');
 }
 
 function exitEditMode(apply) {
     isEditMode = false;
-    editRouteBtn.classList.remove('active');
     routeEditBar.classList.add('hidden');
+    if (routeFab) routeFab.classList.remove('hidden');
 
-    // Remove edit handles
-    clearEditHandles();
+    // Clean up ghost + edit line
+    if (ghostLine) { map.removeLayer(ghostLine); ghostLine = null; }
+    if (editLine) {
+        editLine.off('mousedown', onEditLineMouseDown);
+        map.off('mousemove', onEditLineMouseMove);
+        map.off('mouseup', onEditLineMouseUp);
+        map.removeLayer(editLine);
+        editLine = null;
+    }
+    map.getContainer().style.cursor = '';
 
     if (!apply && originalRouteCoords) {
-        // Restore original route
         routeLayer.setLatLngs(originalRouteCoords.map(c => L.latLng(c[0], c[1])));
+        routeLayer.setStyle({ opacity: 0.85 });
         toast('Düzenlemeler geri alındı');
-    } else {
-        // Keep edited route — update the stored data
-        const newCoords = routeLayer.getLatLngs().map(ll => [ll.lat, ll.lng]);
+    } else if (apply) {
+        // Apply the edited polyline to the real route
+        const newCoords = editCoords.map(ll => [ll.lat, ll.lng]);
+        routeLayer.setLatLngs(newCoords.map(c => L.latLng(c[0], c[1])));
+        routeLayer.setStyle({ opacity: 0.85 });
         if (window.GEO.data && window.GEO.data.route) {
             window.GEO.data.route.coords = newCoords;
         }
         toast('Rota düzenlemesi onaylandı!', 'ok');
+    } else {
+        routeLayer.setStyle({ opacity: 0.85 });
     }
     originalRouteCoords = null;
+    editCoords = [];
+    editDragging = false;
+    editDragIdx = -1;
 }
 
-reDoneBtn.addEventListener('click', () => exitEditMode(true));
-reCancelBtn.addEventListener('click', () => exitEditMode(false));
+if (reDoneBtn) reDoneBtn.addEventListener('click', () => exitEditMode(true));
+if (reCancelBtn) reCancelBtn.addEventListener('click', () => exitEditMode(false));
 
-// Editable route handles
-let editHandles = [];
+// ── DRAG LOGIC: Find closest point on polyline & drag it ──
+function onEditLineMouseDown(e) {
+    L.DomEvent.stopPropagation(e);
+    L.DomEvent.preventDefault(e);
 
-function makeRouteEditable() {
-    clearEditHandles();
-    if (!routeLayer) return;
-
-    const latlngs = routeLayer.getLatLngs();
-    // Place handles at strategic points along the route
-    const handleCount = Math.min(20, Math.max(5, Math.floor(latlngs.length / 5)));
-    const step = Math.max(1, Math.floor(latlngs.length / handleCount));
-
-    for (let i = 0; i < latlngs.length; i += step) {
-        createEditHandle(i, latlngs[i]);
-    }
-    // Always add last point
-    if (latlngs.length > 1) {
-        createEditHandle(latlngs.length - 1, latlngs[latlngs.length - 1]);
+    const clickLatLng = e.latlng;
+    // Find the closest vertex
+    let minDist = Infinity;
+    let closestIdx = 0;
+    for (let i = 0; i < editCoords.length; i++) {
+        const d = clickLatLng.distanceTo(editCoords[i]);
+        if (d < minDist) { minDist = d; closestIdx = i; }
     }
 
-    // Also add midpoint handles for inserting new points
-    for (let i = 0; i < latlngs.length - step; i += step) {
-        const nextI = Math.min(i + step, latlngs.length - 1);
-        const mid = L.latLng(
-            (latlngs[i].lat + latlngs[nextI].lat) / 2,
-            (latlngs[i].lng + latlngs[nextI].lng) / 2
-        );
-        createMidHandle(i, nextI, mid);
-    }
-}
-
-function createEditHandle(routeIdx, latlng) {
-    const icon = L.divIcon({
-        className: '',
-        html: '<div class="route-edit-handle"></div>',
-        iconSize: [14, 14],
-        iconAnchor: [7, 7]
-    });
-
-    const marker = L.marker(latlng, { icon, draggable: true, zIndexOffset: 1000 }).addTo(map);
-
-    marker.on('drag', (e) => {
-        const pos = e.target.getLatLng();
-        const latlngs = routeLayer.getLatLngs();
-        if (routeIdx < latlngs.length) {
-            latlngs[routeIdx] = pos;
-            routeLayer.setLatLngs(latlngs);
+    // Also check if we're closer to a segment midpoint → insert a new vertex
+    let insertIdx = -1;
+    for (let i = 0; i < editCoords.length - 1; i++) {
+        const midLat = (editCoords[i].lat + editCoords[i + 1].lat) / 2;
+        const midLng = (editCoords[i].lng + editCoords[i + 1].lng) / 2;
+        const midDist = clickLatLng.distanceTo(L.latLng(midLat, midLng));
+        if (midDist < minDist * 0.8) {
+            // We're closer to a segment than to any vertex → insert new vertex
+            insertIdx = i + 1;
+            minDist = midDist;
         }
-    });
+    }
 
-    marker.on('dragend', () => {
-        // Rebuild handles
-        setTimeout(() => makeRouteEditable(), 100);
-    });
+    if (insertIdx > 0) {
+        editCoords.splice(insertIdx, 0, L.latLng(clickLatLng.lat, clickLatLng.lng));
+        editDragIdx = insertIdx;
+    } else {
+        editDragIdx = closestIdx;
+    }
 
-    editHandles.push(marker);
+    editDragging = true;
+    map.dragging.disable(); // Disable map panning while dragging
+    map.getContainer().style.cursor = 'grabbing';
 }
 
-function createMidHandle(fromIdx, toIdx, latlng) {
-    const icon = L.divIcon({
-        className: '',
-        html: '<div class="route-edit-handle" style="opacity:.4;width:8px;height:8px;background:#0ea5e9"></div>',
-        iconSize: [12, 12],
-        iconAnchor: [6, 6]
-    });
+function onEditLineMouseMove(e) {
+    if (!editDragging || editDragIdx < 0) return;
 
-    const marker = L.marker(latlng, { icon, draggable: true, zIndexOffset: 999 }).addTo(map);
+    const pos = e.latlng;
 
-    marker.on('dragstart', (e) => {
-        // Insert this point into the route
-        const pos = e.target.getLatLng();
-        const latlngs = routeLayer.getLatLngs();
-        const insertIdx = Math.min(fromIdx + Math.floor((toIdx - fromIdx) / 2), latlngs.length);
-        latlngs.splice(insertIdx, 0, pos);
-        routeLayer.setLatLngs(latlngs);
-    });
+    // Influence radius: also smoothly adjust neighbouring points
+    const influence = 5; // Number of neighbours on each side
+    const totalWeight = [];
+    for (let delta = -influence; delta <= influence; delta++) {
+        const idx = editDragIdx + delta;
+        if (idx < 0 || idx >= editCoords.length) continue;
+        // Gaussian-ish falloff: center = 1.0, edges → 0
+        const t = Math.abs(delta) / (influence + 1);
+        const w = Math.pow(1 - t, 2.5); // Smooth cubic falloff
+        totalWeight.push({ idx, w });
+    }
 
-    marker.on('drag', (e) => {
-        const latlngs = routeLayer.getLatLngs();
-        const pos = e.target.getLatLng();
-        // Find closest point in route
-        let closest = 0, minDist = Infinity;
-        latlngs.forEach((ll, idx) => {
-            const d = ll.distanceTo(pos);
-            if (d < minDist) { minDist = d; closest = idx; }
-        });
-        latlngs[closest] = pos;
-        routeLayer.setLatLngs(latlngs);
-    });
+    // Compute displacement from original drag point
+    const origPt = editCoords[editDragIdx];
+    const dLat = pos.lat - origPt.lat;
+    const dLng = pos.lng - origPt.lng;
 
-    marker.on('dragend', () => {
-        setTimeout(() => makeRouteEditable(), 100);
-    });
+    // Apply weighted displacement (center moves full, neighbours partially)
+    for (const { idx, w } of totalWeight) {
+        editCoords[idx] = L.latLng(
+            editCoords[idx].lat + dLat * w,
+            editCoords[idx].lng + dLng * w
+        );
+    }
 
-    editHandles.push(marker);
+    editLine.setLatLngs(editCoords);
 }
 
+function onEditLineMouseUp(e) {
+    if (!editDragging) return;
+    editDragging = false;
+    editDragIdx = -1;
+    map.dragging.enable();
+    map.getContainer().style.cursor = 'grab';
+}
+
+// ── LEGACY STUBS (prevent errors from old code references) ──
+let editHandles = [];
 function clearEditHandles() {
     editHandles.forEach(m => map.removeLayer(m));
     editHandles = [];
@@ -1106,8 +1329,11 @@ clrBtn.addEventListener('click', () => {
     // Clear edit handles
     clearEditHandles();
     isEditMode = false;
-    editRouteBtn.classList.remove('active');
     routeEditBar.classList.add('hidden');
+
+    // Hide route FAB & elevation profile
+    if (routeFab) routeFab.classList.add('hidden');
+    if (typeof hideElevationProfile === 'function') hideElevationProfile();
 
     startCoords = null; endCoords = null; inpS.value = ''; inpE.value = '';
     crdS.textContent = '—'; crdE.textContent = '—';
@@ -1120,10 +1346,10 @@ clrBtn.addEventListener('click', () => {
     if (xaiBody) xaiBody.innerHTML = '<div class="fp-empty"><span class="material-icons-round">psychology</span><p>Analiz sonrası AI açıklamaları burada görünecek</p></div>';
     // Yeni panelleri temizle
     ['construction-body', 'eia-body', 'landslide-body', 'structures-body', 'compare-body',
-     'compliance-body', 'uys-body', 'lcca-body', 'safety-body', 'winter-body'].forEach(id => {
-        const el = document.getElementById(id);
-        if (el) el.innerHTML = '<div class="fp-empty"><span class="material-icons-round">hourglass_empty</span><p>Analiz bekleniyor</p></div>';
-    });
+        'compliance-body', 'uys-body', 'lcca-body', 'safety-body', 'winter-body'].forEach(id => {
+            const el = document.getElementById(id);
+            if (el) el.innerHTML = '<div class="fp-empty"><span class="material-icons-round">hourglass_empty</span><p>Analiz bekleniyor</p></div>';
+        });
     // Heatmap temizle
     if (typeof clearHeatmap === 'function') clearHeatmap();
     // Karşılaştırma temizle
@@ -1140,7 +1366,7 @@ clrBtn.addEventListener('click', () => {
     // Hide data source badge
     const dsBadge = document.getElementById('data-source-badge');
     if (dsBadge) dsBadge.classList.add('hidden');
-    
+
     updateWpPanelLabels();
     toast('Proje sıfırlandı');
 });
@@ -1216,49 +1442,49 @@ function renderSourcesPanel(dataSources) {
 // ═══════════════════════════════════════════
 function initCustomSelects() {
     const selects = document.querySelectorAll('.tb-season > select.styled-select');
-    
+
     selects.forEach(select => {
         // Create custom wrapper
         const wrapper = select.parentElement;
-        
+
         // Find existing icon if any
         const icon = wrapper.querySelector('.season-icon');
-        
+
         // Create trigger
         const trigger = document.createElement('div');
         trigger.className = 'cs-trigger';
-        
+
         const label = document.createElement('span');
         label.className = 'label';
-        
+
         const chevron = document.createElement('span');
         chevron.className = 'material-icons-round chevron';
         chevron.textContent = 'expand_more';
-        
+
         // Build initial trigger content
         selectedOpt = select.options[select.selectedIndex];
         label.textContent = selectedOpt ? selectedOpt.text : 'Seçiniz';
-        
+
         trigger.appendChild(label);
         trigger.appendChild(chevron);
-        
+
         // Create menu
         const menu = document.createElement('div');
         menu.className = 'cs-menu';
-        
+
         // Populate options
         Array.from(select.options).forEach((opt, idx) => {
             const optDiv = document.createElement('div');
             optDiv.className = 'cs-option';
             if (opt.selected) optDiv.classList.add('selected');
             optDiv.textContent = opt.text;
-            
+
             optDiv.addEventListener('click', (e) => {
                 e.stopPropagation();
                 // Update native select
                 select.selectedIndex = idx;
                 select.dispatchEvent(new Event('change'));
-                
+
                 // Update custom UI
                 label.textContent = opt.text;
                 menu.querySelectorAll('.cs-option').forEach(o => o.classList.remove('selected'));
@@ -1267,10 +1493,10 @@ function initCustomSelects() {
             });
             menu.appendChild(optDiv);
         });
-        
+
         wrapper.appendChild(trigger);
         wrapper.appendChild(menu);
-        
+
         // Toggle menu
         trigger.addEventListener('click', (e) => {
             e.stopPropagation();
@@ -1279,7 +1505,7 @@ function initCustomSelects() {
             if (!isActive) wrapper.classList.add('active-dd');
         });
     });
-    
+
     // Close dropdowns on outside click
     document.addEventListener('click', () => {
         document.querySelectorAll('.tb-season').forEach(s => s.classList.remove('active-dd'));

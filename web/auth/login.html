@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="tr">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>GeoPath PRO — Giriş</title>
+    <meta name="description" content="GeoPath PRO KGM Dijital İkiz Ekosistemi — Giriş Yap">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/icon?family=Material+Icons+Round" rel="stylesheet">
+    <link rel="stylesheet" href="login.css">
+    <link rel="icon" href="../icon.png">
+</head>
+
+<body>
+    <!-- IMAGE BACKGROUND -->
+    <div class="login-bg"></div>
+
+    <!-- LOGIN CARD -->
+    <main class="login-container">
+        <div class="login-card">
+            <!-- Logo & Brand -->
+            <div class="login-brand">
+                <div class="login-logo">
+                    <img src="../icon.png" alt="GeoPath Logo" class="brand-icon">
+                </div>
+                <h1 class="login-title">GeoPath <span>PRO</span></h1>
+            </div>
+
+            <!-- Form -->
+            <form id="login-form" autocomplete="on">
+                <div class="input-group" id="ig-user">
+                    <span class="material-icons-round input-icon">person</span>
+                    <input type="text" id="login-username" placeholder="Kullanıcı Adı" autocomplete="username" required>
+                    <div class="input-line"></div>
+                </div>
+
+                <div class="input-group" id="ig-pass">
+                    <span class="material-icons-round input-icon">lock</span>
+                    <input type="password" id="login-password" placeholder="Şifre" autocomplete="current-password" required>
+                    <button type="button" class="pass-toggle" id="pass-toggle" tabindex="-1">
+                        <span class="material-icons-round">visibility_off</span>
+                    </button>
+                    <div class="input-line"></div>
+                </div>
+
+                <div class="login-options">
+                    <label class="remember-me">
+                        <input type="checkbox" id="remember-me" checked>
+                        <span class="checkmark"></span>
+                        Beni Hatırla
+                    </label>
+                </div>
+
+                <button type="submit" class="login-btn" id="login-btn">
+                    <span class="btn-text">Giriş Yap</span>
+                    <span class="btn-loader hidden">
+                        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" /></svg>
+                    </span>
+                    <span class="material-icons-round btn-arrow">arrow_forward</span>
+                </button>
+
+                <div class="login-error hidden" id="login-error">
+                    <span class="material-icons-round">error_outline</span>
+                    <span id="login-error-text">Hatalı kullanıcı adı veya şifre</span>
+                </div>
+            </form>
+
+            <!-- Footer -->
+            <div class="login-footer">
+                <div class="login-version">v4.0 — Resmi Sürüm</div>
+                <div class="login-copyright">© 2026 GEOPATH Explorience</div>
+            </div>
+        </div>
+    </main>
+
+    <script src="/eel.js"></script>
+    <script src="login.js"></script>
+</body>
+
+</html>

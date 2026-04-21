@@ -13,6 +13,13 @@
     <link href="https://fonts.googleapis.com/icon?family=Material+Icons+Round" rel="stylesheet">
     <link rel="stylesheet" href="style.css">
     <script src="/eel.js"></script>
+    <script>
+        // Session guard — redirect to login if not authenticated
+        (function () {
+            var user = sessionStorage.getItem('geopath_user');
+            if (!user) { window.location.href = '/auth/login.html'; }
+        })();
+    </script>
 </head>
 
 <body class="light-theme">
@@ -92,7 +99,8 @@
         <!-- MEVSİM SEÇİCİ -->
         <div class="tb-season" id="season-selector">
             <span class="material-icons-round season-icon">wb_sunny</span>
-            <select id="season-select-tb" class="styled-select" title="Mevsim Seçimi" onchange="syncSettings('season', this.value)">
+            <select id="season-select-tb" class="styled-select" title="Mevsim Seçimi"
+                onchange="syncSettings('season', this.value)">
                 <option value="auto" data-i18n="season_auto" selected>Otomatik</option>
                 <option value="spring" data-i18n="season_spring">İlkbahar</option>
                 <option value="summer" data-i18n="season_summer">Yaz</option>
@@ -104,7 +112,8 @@
         <!-- PROFİL SEÇİCİ -->
         <div class="tb-season" id="profile-selector">
             <span class="material-icons-round season-icon" style="color:var(--pri)">tune</span>
-            <select id="profile-select-tb" class="styled-select" title="Rota Profili" onchange="syncSettings('profile', this.value)">
+            <select id="profile-select-tb" class="styled-select" title="Rota Profili"
+                onchange="syncSettings('profile', this.value)">
                 <option value="balanced" data-i18n="profile_balanced" selected>Dengeli</option>
                 <option value="economic" data-i18n="profile_economic">Ekonomik</option>
                 <option value="safest" data-i18n="profile_safest">En Güvenli</option>
@@ -124,16 +133,10 @@
             </select>
         </div>
 
-        <!-- EĞİM SINIRI -->
-        <div class="tb-param" id="slope-limit-selector" title="Maksimum İzin Verilen Eğim (%)">
-            <span class="material-icons-round" style="color:#f97316;font-size:16px;flex-shrink:0">trending_up</span>
-            <span class="tb-param-label">Eğim Max</span>
-            <input id="slope-limit-input" type="number" class="tb-param-input"
-                   value="8" min="3" max="25" step="1" title="Maks eğim sınırı (%)">
-            <span class="tb-param-unit">%</span>
-        </div>
 
-        <button id="analyze-btn" disabled><span class="material-icons-round">insights</span><span data-i18n="analyze">Analiz Et</span></button>
+
+        <button id="analyze-btn" disabled><span class="material-icons-round">insights</span><span
+                data-i18n="analyze">Analiz Et</span></button>
         <button id="clear-btn" class="tb-ghost hidden"><span class="material-icons-round">close</span></button>
 
         <div class="tb-spacer"></div>
@@ -226,6 +229,15 @@
                 </div>
             </div>
         </div>
+
+        <!-- KULLANICI BADGE -->
+        <div class="tb-user-badge" id="user-badge">
+            <div class="tb-user-avatar" id="user-avatar">U</div>
+            <span class="tb-user-name" id="user-display-name"></span>
+            <button class="tb-icon-btn" id="btn-logout" title="Çıkış Yap">
+                <span class="material-icons-round">logout</span>
+            </button>
+        </div>
     </header>
 
 
@@ -233,7 +245,8 @@
     <div id="waypoints-panel" class="wp-panel hidden">
         <div class="wp-panel-head">
             <h4><span class="material-icons-round">route</span>Güzergah Durakları</h4>
-            <button id="wp-panel-close" class="wp-panel-close-btn"><span class="material-icons-round">close</span></button>
+            <button id="wp-panel-close" class="wp-panel-close-btn"><span
+                    class="material-icons-round">close</span></button>
         </div>
         <div id="wp-list" class="wp-list">
             <!-- Başlangıç (sabit) -->
@@ -260,16 +273,20 @@
         <span class="re-text">Rota Düzenleme Modu</span>
         <span class="re-hint">Rotayı sürükleyerek düzenleyebilirsiniz</span>
         <button id="re-done-btn" class="re-btn re-done"><span class="material-icons-round">check</span>Onayla</button>
-        <button id="re-cancel-btn" class="re-btn re-cancel"><span class="material-icons-round">undo</span>Geri Al</button>
+        <button id="re-cancel-btn" class="re-btn re-cancel"><span class="material-icons-round">undo</span>Geri
+            Al</button>
     </div>
 
     <!-- ŞERİT PLANLAMA MODU KONTROL ÇUBUĞU -->
     <div id="lane-edit-bar" class="route-edit-bar hidden" style="border-left:4px solid #06b6d4">
         <span class="material-icons-round re-icon" style="color:#06b6d4;background:rgba(6,182,212,0.1)">add_road</span>
         <span class="re-text">Şerit & Bölge Planlama Modu</span>
-        <span class="re-hint">Rotaya tıklayarak bölün. Oluşan bölgelerin etiketlerine tıklayıp şerit sayısını ayarlayın.</span>
-        <button id="le-done-btn" class="re-btn re-done" style="color:#06b6d4"><span class="material-icons-round">calculate</span>Hesapla</button>
-        <button id="le-cancel-btn" class="re-btn re-cancel"><span class="material-icons-round">close</span>Çıkış</button>
+        <span class="re-hint">Rotaya tıklayarak bölün. Oluşan bölgelerin etiketlerine tıklayıp şerit sayısını
+            ayarlayın.</span>
+        <button id="le-done-btn" class="re-btn re-done" style="color:#06b6d4"><span
+                class="material-icons-round">calculate</span>Hesapla</button>
+        <button id="le-cancel-btn" class="re-btn re-cancel"><span
+                class="material-icons-round">close</span>Çıkış</button>
     </div>
 
     <!-- KRİTİK NOKTA PANELİ -->
@@ -305,14 +322,7 @@
             <span class="material-icons-round">report_problem</span>
             <span class="ib-txt" data-i18n="critical_panel">Kritik Noktalar</span>
         </button>
-        <button class="ib-btn" id="edit-route-btn" title="Rota Düzenle">
-            <span class="material-icons-round">edit_road</span>
-            <span class="ib-txt">Rota Düzenle</span>
-        </button>
-        <button class="ib-btn" id="edit-lanes-btn" title="Şeritleri Düzenle">
-            <span class="material-icons-round">add_road</span>
-            <span class="ib-txt">Şeritleri Düzenle</span>
-        </button>
+
         <div class="ib-sep"></div>
 
         <button class="ib-btn" id="btn-xai" data-fp="fp-xai" title="Açıklanabilir AI">
@@ -336,7 +346,7 @@
             <span class="ib-txt" data-i18n="landslide_panel">Heyelan Riski</span>
         </button>
         <div class="ib-sep"></div>
-        
+
         <button class="ib-btn" id="btn-compare" title="Rota Karşılaştır" onclick="startCompare()">
             <span class="material-icons-round">compare_arrows</span>
             <span class="ib-txt" data-i18n="compare_panel">Rota Karşılaştır</span>
@@ -350,7 +360,7 @@
             <span class="ib-txt" data-i18n="projects_panel">Projeler</span>
         </button>
         <div class="ib-sep"></div>
-        
+
         <!-- KGM DİJİTAL İKİZ -->
         <button class="ib-btn" id="btn-compliance" data-fp="fp-compliance" title="KGM 2022 Standart Kontrolü">
             <span class="material-icons-round">gavel</span>
@@ -433,7 +443,9 @@
                         class="material-icons-round">close</span></button></div>
         </div>
         <div class="fp-body" id="xai-body">
-            <div class="fp-empty"><span class="material-icons-round">psychology</span><p>Analiz sonrası AI açıklamaları burada görünecek</p></div>
+            <div class="fp-empty"><span class="material-icons-round">psychology</span>
+                <p>Analiz sonrası AI açıklamaları burada görünecek</p>
+            </div>
         </div>
     </div>
 
@@ -441,32 +453,43 @@
     <div class="fp" id="fp-construction">
         <div class="fp-head" style="border-bottom:2px solid #f59e0b">
             <h3><span class="material-icons-round" style="color:#f59e0b">construction</span>İnşaat Süre Tahmini</h3>
-            <div class="fp-actions"><button class="fp-close" data-close="fp-construction"><span class="material-icons-round">close</span></button></div>
+            <div class="fp-actions"><button class="fp-close" data-close="fp-construction"><span
+                        class="material-icons-round">close</span></button></div>
         </div>
         <div class="fp-body" id="construction-body">
-            <div class="fp-empty"><span class="material-icons-round">construction</span><p>İnşaat verisi bekleniyor</p></div>
+            <div class="fp-empty"><span class="material-icons-round">construction</span>
+                <p>İnşaat verisi bekleniyor</p>
+            </div>
         </div>
     </div>
 
     <!-- ÇED RAPORU PANELİ -->
     <div class="fp" id="fp-eia">
         <div class="fp-head" style="border-bottom:2px solid #10b981">
-            <h3><span class="material-icons-round" style="color:#10b981">eco</span>Çevresel Etki Değerlendirmesi (ÇED)</h3>
-            <div class="fp-actions"><button class="fp-close" data-close="fp-eia"><span class="material-icons-round">close</span></button></div>
+            <h3><span class="material-icons-round" style="color:#10b981">eco</span>Çevresel Etki Değerlendirmesi (ÇED)
+            </h3>
+            <div class="fp-actions"><button class="fp-close" data-close="fp-eia"><span
+                        class="material-icons-round">close</span></button></div>
         </div>
         <div class="fp-body" id="eia-body">
-            <div class="fp-empty"><span class="material-icons-round">eco</span><p>ÇED raporu bekleniyor</p></div>
+            <div class="fp-empty"><span class="material-icons-round">eco</span>
+                <p>ÇED raporu bekleniyor</p>
+            </div>
         </div>
     </div>
 
     <!-- YAPI TESPİTİ PANELİ -->
     <div class="fp fp-wide" id="fp-structures">
         <div class="fp-head" style="border-bottom:2px solid #3b82f6">
-            <h3><span class="material-icons-round" style="color:#3b82f6">architecture</span>Köprü · Tünel · Viyadük · Sondaj</h3>
-            <div class="fp-actions"><button class="fp-close" data-close="fp-structures"><span class="material-icons-round">close</span></button></div>
+            <h3><span class="material-icons-round" style="color:#3b82f6">architecture</span>Köprü · Tünel · Viyadük ·
+                Sondaj</h3>
+            <div class="fp-actions"><button class="fp-close" data-close="fp-structures"><span
+                        class="material-icons-round">close</span></button></div>
         </div>
         <div class="fp-body" id="structures-body">
-            <div class="fp-empty"><span class="material-icons-round">architecture</span><p>Yapı tespiti bekleniyor</p></div>
+            <div class="fp-empty"><span class="material-icons-round">architecture</span>
+                <p>Yapı tespiti bekleniyor</p>
+            </div>
         </div>
     </div>
 
@@ -474,10 +497,13 @@
     <div class="fp" id="fp-landslide">
         <div class="fp-head" style="border-bottom:2px solid #f97316">
             <h3><span class="material-icons-round" style="color:#f97316">landslide</span>Heyelan Risk Analizi</h3>
-            <div class="fp-actions"><button class="fp-close" data-close="fp-landslide"><span class="material-icons-round">close</span></button></div>
+            <div class="fp-actions"><button class="fp-close" data-close="fp-landslide"><span
+                        class="material-icons-round">close</span></button></div>
         </div>
         <div class="fp-body" id="landslide-body">
-            <div class="fp-empty"><span class="material-icons-round">landslide</span><p>Heyelan verisi bekleniyor</p></div>
+            <div class="fp-empty"><span class="material-icons-round">landslide</span>
+                <p>Heyelan verisi bekleniyor</p>
+            </div>
         </div>
     </div>
 
@@ -485,10 +511,13 @@
     <div class="fp fp-wide" id="fp-compare">
         <div class="fp-head" style="border-bottom:2px solid #f97316">
             <h3><span class="material-icons-round" style="color:#f97316">compare_arrows</span>Rota Karşılaştırma</h3>
-            <div class="fp-actions"><button class="fp-close" data-close="fp-compare"><span class="material-icons-round">close</span></button></div>
+            <div class="fp-actions"><button class="fp-close" data-close="fp-compare"><span
+                        class="material-icons-round">close</span></button></div>
         </div>
         <div class="fp-body" id="compare-body">
-            <div class="fp-empty"><span class="material-icons-round">compare_arrows</span><p>Analiz sonrası karşılaştırma yapabilirsiniz</p></div>
+            <div class="fp-empty"><span class="material-icons-round">compare_arrows</span>
+                <p>Analiz sonrası karşılaştırma yapabilirsiniz</p>
+            </div>
         </div>
     </div>
 
@@ -496,18 +525,23 @@
     <div class="fp" id="fp-heatmap">
         <div class="fp-head" style="border-bottom:2px solid #06b6d4">
             <h3><span class="material-icons-round" style="color:#06b6d4">gradient</span>Isı Haritası Katmanları</h3>
-            <div class="fp-actions"><button class="fp-close" data-close="fp-heatmap"><span class="material-icons-round">close</span></button></div>
+            <div class="fp-actions"><button class="fp-close" data-close="fp-heatmap"><span
+                        class="material-icons-round">close</span></button></div>
         </div>
         <div class="fp-body">
             <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px">
                 <button class="heat-btn" data-layer="slope" onclick="toggleHeatmap('slope')">⛰️ Eğim</button>
                 <button class="heat-btn" data-layer="seismic" onclick="toggleHeatmap('seismic')">🌍 Sismik</button>
                 <button class="heat-btn" data-layer="soil" onclick="toggleHeatmap('soil')">🪨 Zemin</button>
-                <button class="heat-btn" data-layer="hydrology" onclick="toggleHeatmap('hydrology')">💧 Hidroloji</button>
+                <button class="heat-btn" data-layer="hydrology" onclick="toggleHeatmap('hydrology')">💧
+                    Hidroloji</button>
                 <button class="heat-btn" data-layer="vegetation" onclick="toggleHeatmap('vegetation')">🌲 Bitki</button>
-                <button class="heat-btn" data-layer="settlement" onclick="toggleHeatmap('settlement')">🏘️ Yerleşim</button>
+                <button class="heat-btn" data-layer="settlement" onclick="toggleHeatmap('settlement')">🏘️
+                    Yerleşim</button>
             </div>
-            <button style="width:100%;margin-top:8px;padding:6px;border:1px solid var(--brd);border-radius:8px;background:transparent;color:var(--t3);font-size:11px;cursor:pointer" onclick="clearHeatmap()">Isı Haritasını Kaldır</button>
+            <button
+                style="width:100%;margin-top:8px;padding:6px;border:1px solid var(--brd);border-radius:8px;background:transparent;color:var(--t3);font-size:11px;cursor:pointer"
+                onclick="clearHeatmap()">Isı Haritasını Kaldır</button>
         </div>
     </div>
 
@@ -515,10 +549,13 @@
     <div class="fp" id="fp-projects">
         <div class="fp-head" style="border-bottom:2px solid #8b5cf6">
             <h3><span class="material-icons-round" style="color:#8b5cf6">folder</span>Kayıtlı Projeler</h3>
-            <div class="fp-actions"><button class="fp-close" data-close="fp-projects"><span class="material-icons-round">close</span></button></div>
+            <div class="fp-actions"><button class="fp-close" data-close="fp-projects"><span
+                        class="material-icons-round">close</span></button></div>
         </div>
         <div class="fp-body" id="projects-body">
-            <div class="fp-empty"><span class="material-icons-round">folder_off</span><p>Proje listesi için tıklayın</p></div>
+            <div class="fp-empty"><span class="material-icons-round">folder_off</span>
+                <p>Proje listesi için tıklayın</p>
+            </div>
         </div>
     </div>
 
@@ -567,55 +604,75 @@
     <!-- KGM 2022 STANDART UYUMLULUK PANELİ -->
     <div class="fp fp-wide" id="fp-compliance">
         <div class="fp-head" style="border-bottom:2px solid #dc2626">
-            <h3><span class="material-icons-round" style="color:#dc2626">gavel</span>KGM 2022 — Geometrik Standart Kontrolü</h3>
-            <div class="fp-actions"><button class="fp-close" data-close="fp-compliance"><span class="material-icons-round">close</span></button></div>
+            <h3><span class="material-icons-round" style="color:#dc2626">gavel</span>KGM 2022 — Geometrik Standart
+                Kontrolü</h3>
+            <div class="fp-actions"><button class="fp-close" data-close="fp-compliance"><span
+                        class="material-icons-round">close</span></button></div>
         </div>
         <div class="fp-body" id="compliance-body">
-            <div class="fp-empty"><span class="material-icons-round">gavel</span><p>Standart kontrolü bekleniyor</p></div>
+            <div class="fp-empty"><span class="material-icons-round">gavel</span>
+                <p>Standart kontrolü bekleniyor</p>
+            </div>
         </div>
     </div>
 
     <!-- ÜYS PANELİ -->
     <div class="fp fp-wide" id="fp-uys">
         <div class="fp-head" style="border-bottom:2px solid #8b5cf6">
-            <h3><span class="material-icons-round" style="color:#8b5cf6">view_timeline</span>ÜstYapı Yönetim Sistemi (ÜYS)</h3>
-            <div class="fp-actions"><button class="fp-close" data-close="fp-uys"><span class="material-icons-round">close</span></button></div>
+            <h3><span class="material-icons-round" style="color:#8b5cf6">view_timeline</span>ÜstYapı Yönetim Sistemi
+                (ÜYS)</h3>
+            <div class="fp-actions"><button class="fp-close" data-close="fp-uys"><span
+                        class="material-icons-round">close</span></button></div>
         </div>
         <div class="fp-body" id="uys-body">
-            <div class="fp-empty"><span class="material-icons-round">view_timeline</span><p>ÜYS verisi bekleniyor</p></div>
+            <div class="fp-empty"><span class="material-icons-round">view_timeline</span>
+                <p>ÜYS verisi bekleniyor</p>
+            </div>
         </div>
     </div>
 
     <!-- YDMA PANELİ -->
     <div class="fp fp-wide" id="fp-lcca">
         <div class="fp-head" style="border-bottom:2px solid #8b5cf6">
-            <h3><span class="material-icons-round" style="color:#8b5cf6">trending_up</span>Yaşam Döngü Maliyet Analizi (YDMA)</h3>
-            <div class="fp-actions"><button class="fp-close" data-close="fp-lcca"><span class="material-icons-round">close</span></button></div>
+            <h3><span class="material-icons-round" style="color:#8b5cf6">trending_up</span>Yaşam Döngü Maliyet Analizi
+                (YDMA)</h3>
+            <div class="fp-actions"><button class="fp-close" data-close="fp-lcca"><span
+                        class="material-icons-round">close</span></button></div>
         </div>
         <div class="fp-body" id="lcca-body">
-            <div class="fp-empty"><span class="material-icons-round">trending_up</span><p>YDMA verisi bekleniyor</p></div>
+            <div class="fp-empty"><span class="material-icons-round">trending_up</span>
+                <p>YDMA verisi bekleniyor</p>
+            </div>
         </div>
     </div>
 
     <!-- TRAFİK GÜVENLİĞİ PANELİ -->
     <div class="fp fp-wide" id="fp-safety">
         <div class="fp-head" style="border-bottom:2px solid #ef4444">
-            <h3><span class="material-icons-round" style="color:#ef4444">local_police</span>Trafik Güvenliği & Kaza Kara Noktaları</h3>
-            <div class="fp-actions"><button class="fp-close" data-close="fp-safety"><span class="material-icons-round">close</span></button></div>
+            <h3><span class="material-icons-round" style="color:#ef4444">local_police</span>Trafik Güvenliği & Kaza Kara
+                Noktaları</h3>
+            <div class="fp-actions"><button class="fp-close" data-close="fp-safety"><span
+                        class="material-icons-round">close</span></button></div>
         </div>
         <div class="fp-body" id="safety-body">
-            <div class="fp-empty"><span class="material-icons-round">local_police</span><p>Güvenlik verisi bekleniyor</p></div>
+            <div class="fp-empty"><span class="material-icons-round">local_police</span>
+                <p>Güvenlik verisi bekleniyor</p>
+            </div>
         </div>
     </div>
 
     <!-- KIŞ OPERASYONLARI PANELİ -->
     <div class="fp" id="fp-winter">
         <div class="fp-head" style="border-bottom:2px solid #06b6d4">
-            <h3><span class="material-icons-round" style="color:#06b6d4">ac_unit</span>Kış Operasyonları & Karla Mücadele</h3>
-            <div class="fp-actions"><button class="fp-close" data-close="fp-winter"><span class="material-icons-round">close</span></button></div>
+            <h3><span class="material-icons-round" style="color:#06b6d4">ac_unit</span>Kış Operasyonları & Karla
+                Mücadele</h3>
+            <div class="fp-actions"><button class="fp-close" data-close="fp-winter"><span
+                        class="material-icons-round">close</span></button></div>
         </div>
         <div class="fp-body" id="winter-body">
-            <div class="fp-empty"><span class="material-icons-round">ac_unit</span><p>Kış operasyon verisi bekleniyor</p></div>
+            <div class="fp-empty"><span class="material-icons-round">ac_unit</span>
+                <p>Kış operasyon verisi bekleniyor</p>
+            </div>
         </div>
     </div>
 
@@ -660,13 +717,85 @@
         </div>
     </div>
 
+    <div id="lane-legend" class="lane-legend hidden"></div>
+
+    <!-- ROTA & BÖLGE DÜZENLEME (FLOATING PILL + INLINE PANEL) -->
+    <div id="route-edit-fab" class="route-fab hidden">
+        <div style="display: flex; align-items: center;">
+            <button id="fab-edit-route" title="Rota Geometrisini Değiştir">
+                <span class="material-icons-round">timeline</span> Rota Çizgisi
+            </button>
+            <div class="route-fab-sep"></div>
+            <button id="fab-edit-lanes" title="Bölgeleri Böl & Şerit/Eğim Ayarla">
+                <span class="material-icons-round">splitscreen</span> Bölge Parametreleri
+            </button>
+            <div class="route-fab-sep"></div>
+            <button id="fab-toggle-graph" title="Aşağıdaki Eğim Grafiğini Aç/Kapat">
+                <span class="material-icons-round">area_chart</span> Eğim Grafiği
+            </button>
+        </div>
+        
+        <!-- BÖLGE AYAR PANE (Yana Açılan Bölme) -->
+        <div id="segment-config-modal" class="scm-inline-pane hidden">
+            <div class="route-fab-sep"></div>
+            <div class="scm-inline-row">
+                <span class="scm-label"><span class="material-icons-round">add_road</span> Şerit</span>
+                <div class="scm-ctrl">
+                    <button class="scm-btn-dec" id="scm-lane-dec">-</button>
+                    <span class="scm-val" id="scm-lane-val">2</span>
+                    <button class="scm-btn-inc" id="scm-lane-inc">+</button>
+                </div>
+            </div>
+            <div class="scm-inline-row">
+                <span class="scm-label"><span class="material-icons-round">trending_up</span> Max Eğim</span>
+                <div class="scm-ctrl">
+                    <button class="scm-btn-dec" id="scm-slope-dec">-</button>
+                    <span class="scm-val" id="scm-slope-val">8%</span>
+                    <button class="scm-btn-inc" id="scm-slope-inc">+</button>
+                </div>
+            </div>
+            <button id="scm-apply" class="scm-btn-apply-inline">Uyla</button>
+            <button id="scm-close" class="scm-btn-close-inline" title="Kapat"><span class="material-icons-round">close</span></button>
+        </div>
+    </div>
+
+    <!-- EĞİM PROFİLİ (BOYKESİT GRAFİĞİ) -->
+    <div id="elev-profile" class="ep-panel hidden">
+        <div class="ep-toolbar">
+            <div class="ep-title">
+                <span class="material-icons-round">terrain</span>
+                <span>Eğim Profili (Boykesit)</span>
+            </div>
+            <div class="ep-stats" id="ep-stats"></div>
+            <div class="ep-actions">
+                <button id="ep-toggle-fill" class="ep-tbtn active" title="Alan Dolgusu">
+                    <span class="material-icons-round">layers</span>
+                </button>
+                <button id="ep-toggle-grade" class="ep-tbtn" title="Eğim Çizgisi">
+                    <span class="material-icons-round">show_chart</span>
+                </button>
+                <button id="ep-close" class="ep-tbtn ep-close-btn" title="Kapat">
+                    <span class="material-icons-round">close</span>
+                </button>
+            </div>
+        </div>
+        <div class="ep-canvas-wrap">
+            <canvas id="ep-canvas"></canvas>
+            <div class="ep-tooltip" id="ep-tooltip"></div>
+            <div class="ep-crosshair" id="ep-crosshair"></div>
+        </div>
+    </div>
+
     <div id="toasts"></div>
     <!-- Three.js (lokal varsa kullan, yoksa CDN) -->
-    <script src="three.min.js" onerror="this.src='https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js'"></script>
-    <script src="OrbitControls.js" onerror="this.src='https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js'"></script>
+    <script src="three.min.js"
+        onerror="this.src='https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js'"></script>
+    <script src="OrbitControls.js"
+        onerror="this.src='https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js'"></script>
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
     <script src="terrain3d.js"></script>
     <script src="i18n.js"></script>
+    <script src="elevation-profile.js"></script>
     <script src="app.js"></script>
     <script src="analysis.js"></script>
     <script src="xai.js"></script>

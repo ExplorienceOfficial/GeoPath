@@ -1,5 +1,5 @@
 """GeoPath PRO — KGM Dijital İkiz Ekosistemi (Gerçek CBS + Mühendislik + ÜYS + YDMA)"""
-import eel, json, urllib.request, urllib.parse, ssl, numpy as np, datetime, os, math
+import eel, json, urllib.request, urllib.parse, ssl, numpy as np, datetime, os, math, shutil
 from engine.terrain import generate_layers
 from engine.pathfinder import find_path, find_path_multiresolution, build_cost_grid
 from engine.analyzer import analyze_route
@@ -21,6 +21,11 @@ from engine.horizontal_geometry import design_horizontal_alignment
 from engine.vertical_geometry import design_vertical_alignment
 from engine.quality_gate import run_quality_gate
 from engine.export_landxml import generate_landxml, generate_station_report
+
+try:
+    shutil.copy(os.path.join("assets", "bg.png"), os.path.join("web", "bg.png"))
+except Exception:
+    pass
 
 eel.init('web')
 ssl_ctx = ssl.create_default_context()
@@ -326,9 +331,9 @@ def run_analysis(start, end, waypoints=None, season="auto", profile="balanced", 
             import traceback; traceback.print_exc()
         
         _progress("📏 Düşey geometri tasarımı (Boykesit-K Değeri)...")
+        route_elevations = []
         try:
             # Rota koordinatlarından yükseklik profili çıkar
-            route_elevations = []
             for coord in route["coords"]:
                 # Koordinatı grid'e dönüştür ve DEM'den yükseklik oku
                 lat_frac = (bounds[1][0] - coord[0]) / (bounds[1][0] - bounds[0][0])
@@ -562,6 +567,34 @@ def run_analysis(start, end, waypoints=None, season="auto", profile="balanced", 
             z_val = float(layers["elevation"][y, x]) + 5.0
             path_3d.append({"x": int(x), "y": int(y), "z": z_val})
 
+        # ── EĞİM PROFİLİ (Elevation Profile) — Frontend grafiği için ──
+        elevation_profile = []
+        if route_elevations and route.get("coords"):
+            from engine.horizontal_geometry import _compute_stationing
+            ep_stations = _compute_stationing(route["coords"])
+            # Eğim hesapları
+            for idx in range(len(ep_stations)):
+                elev = route_elevations[idx] if idx < len(route_elevations) else 0
+                grade_pct = 0.0
+                if idx > 0 and ep_stations[idx] != ep_stations[idx - 1]:
+                    dh = route_elevations[idx] - route_elevations[idx - 1]
+                    ds = ep_stations[idx] - ep_stations[idx - 1]
+                    grade_pct = (dh / ds) * 100 if ds > 0 else 0
+                elevation_profile.append({
+                    "km": round(ep_stations[idx] / 1000, 3),
+                    "elev": round(elev, 1),
+                    "grade": round(grade_pct, 2),
+                    "lat": route["coords"][idx][0] if idx < len(route["coords"]) else 0,
+                    "lng": route["coords"][idx][1] if idx < len(route["coords"]) else 0,
+                })
+            # Alt-örnekleme: 500'den fazla veri noktası varsa çizim performansı için indir
+            if len(elevation_profile) > 500:
+                step = max(1, len(elevation_profile) // 500)
+                sampled = [elevation_profile[i] for i in range(0, len(elevation_profile), step)]
+                if sampled[-1] != elevation_profile[-1]:
+                    sampled.append(elevation_profile[-1])
+                elevation_profile = sampled
+
         return {
             "status": "success", "route": route, "bounds": bounds,
             "risk_report": risk_report, "tech_data": tech_data,
@@ -600,6 +633,8 @@ def run_analysis(start, end, waypoints=None, season="auto", profile="balanced", 
             "horizontal_alignment": horizontal_alignment,
             "vertical_alignment": vertical_alignment,
             "quality_gate": quality_gate_result,
+            # ── Eğim Profili (Boykesit Grafiği) ──
+            "elevation_profile": elevation_profile,
         }
     except Exception as e:
         import traceback; traceback.print_exc()
@@ -1449,6 +1484,53 @@ def export_station_report():
         return {"status": "error", "error": str(e)}
 
 
+@eel.expose
+def authenticate(username, password):
+    """
+    Kullanıcı kimlik doğrulaması.
+    Gerçek projede bu fonksiyon veritabanı veya LDAP ile entegre edilmelidir.
+    """
+    import hashlib
+
+    # ── Kullanıcı veritabanı (demo) ──
+    USERS = {
+        "admin": {
+            "password_hash": hashlib.sha256("admin123".encode()).hexdigest(),
+            "role": "admin",
+            "display_name": "Sistem Yöneticisi"
+        },
+        "user": {
+            "password_hash": hashlib.sha256("user123".encode()).hexdigest(),
+            "role": "engineer",
+            "display_name": "Mühendis"
+        },
+        "kgm": {
+            "password_hash": hashlib.sha256("kgm2026".encode()).hexdigest(),
+            "role": "kgm_admin",
+            "display_name": "KGM Yetkilisi"
+        },
+    }
+
+    if not username or not password:
+        return {"success": False, "error": "Kullanıcı adı ve şifre giriniz."}
+
+    user = USERS.get(username.lower())
+    if not user:
+        return {"success": False, "error": "Kullanıcı bulunamadı."}
+
+    pwd_hash = hashlib.sha256(password.encode()).hexdigest()
+    if pwd_hash != user["password_hash"]:
+        return {"success": False, "error": "Hatalı şifre."}
+
+    print(f"[Auth] ✓ Giriş başarılı: {username} ({user['role']})")
+    return {
+        "success": True,
+        "username": username,
+        "role": user["role"],
+        "display_name": user["display_name"]
+    }
+
+
 if __name__=='__main__':
-    try: eel.start('index.html',size=(1500,920),position=(120,60))
-    except: eel.start('index.html',size=(1500,920),mode='default')
+    try: eel.start('auth/login.html', size=(1500, 920), position=(120, 60))
+    except: eel.start('auth/login.html', size=(1500, 920), mode='default')
