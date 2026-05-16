@@ -1,6 +1,11 @@
 """
-GeoPath Engine — LCCA Tabanlı A* Yönlendirici
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+GeoPath Engine — Durum-Genişletilmiş LCCA Tabanlı A* Yönlendirici (v2)
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+v2 Değişiklikleri:
+  ✓ State genişletmesi: (y, x, dir_bucket) — yön-bağımlı maliyet doğruluğu
+  ✓ Gelişmiş kavşak maliyet modeli (açı-duyarlı, geçiş sınıflandırması)
+  ✓ Arazi-bilinçli heuristik (yükseklik alt-sınır tahmini)
+
 Karar Mantığı:
   Her hücrenin maliyeti = AASHTO LCCA NBD (Net Bugünkü Değer)
   Yapay ceza/ödül parametresi YOKTUR.
@@ -19,8 +24,124 @@ from engine.lcca import AASHTO_USER_COSTS, calculate_cell_lcca
 from engine.kgm_standards import ROAD_CLASSES
 
 
+# ═══════════════════════════════════════════════════════════
+# YÖN BUCKET SİSTEMİ — 16 Yönlü State Genişletmesi (v3)
+# ═══════════════════════════════════════════════════════════
+# 16 hareket yönü: 8 King (komşu hücre) + 8 Knight (at hareketi)
+# Açı çözünürlüğü: 360°/16 = 22.5° (önceki: 45°)
+#
+# Knight hareketleri grid-bağımlılığı kırar:
+#   King:   0°, 45°, 90°, 135°, 180°, 225°, 270°, 315°
+#   Knight: 26.6°, 63.4°, 116.6°, 153.4°, 206.6°, 243.4°, 296.6°, 333.4°
+#   → Birleşim: ~22.5° artışlarla 16 yön
+# ═══════════════════════════════════════════════════════════
+
+# Sıralama: açıya göre (0° = Kuzey, saat yönünde)
+#                 N      NNE      NE       ENE      E       ESE      SE      SSE
+#                 S      SSW      SW       WSW      W       WNW      NW      NNW
+_DIRECTIONS = [(-1, 0), (-2, 1), (-1, 1), (-1, 2),
+               (0, 1),  (1, 2),  (1, 1),  (2, 1),
+               (1, 0),  (2, -1), (1, -1), (1, -2),
+               (0, -1), (-1, -2),(-1, -1),(-2, -1)]
+
+# Her yönün grid mesafesi (hücre biriminde)
+_DIR_DIST = [1.0, 2.236, 1.414, 2.236,  # N, NNE, NE, ENE
+             1.0, 2.236, 1.414, 2.236,  # E, ESE, SE, SSE
+             1.0, 2.236, 1.414, 2.236,  # S, SSW, SW, WSW
+             1.0, 2.236, 1.414, 2.236]  # W, WNW, NW, NNW
+
+_DIR_IDX = {d: i for i, d in enumerate(_DIRECTIONS)}
+_N_DIRS = 16
+_NO_DIR = _N_DIRS  # Başlangıç düğümü — önceki yön yok
+
+
+def _turn_steps(bucket_from, bucket_to):
+    """
+    İki yön bucket'ı arasındaki minimum dönüş adımı (16 yön).
+    0 = düz devam, 1 = 22.5°, 2 = 45°, ..., 8 = U-dönüşü (180°)
+    """
+    if bucket_from == _NO_DIR:
+        return 0
+    diff = abs(bucket_to - bucket_from)
+    return min(diff, _N_DIRS - diff)
+
+
+# ═══════════════════════════════════════════════════════════
+# AASHTO RED BOOK — HIZ DEĞİŞİM DÖNGÜSÜ MALİYETİ
+# ═══════════════════════════════════════════════════════════
+AASHTO_SPEED_CHANGE_COST_PER_VEH = {
+    10: 0.12, 20: 0.28, 30: 0.52,
+    40: 0.85, 50: 1.30, 60: 1.90,
+}
+
+
+def _speed_change_voc(speed_reduction_kmh, aadt, pv_factor_20y):
+    """AASHTO Red Book hız değişim döngüsü NBD maliyeti (M₺)."""
+    if speed_reduction_kmh <= 0:
+        return 0.0
+    speeds = sorted(AASHTO_SPEED_CHANGE_COST_PER_VEH.keys())
+    cost_per_veh = 0.0
+    if speed_reduction_kmh <= speeds[0]:
+        cost_per_veh = AASHTO_SPEED_CHANGE_COST_PER_VEH[speeds[0]] * (speed_reduction_kmh / speeds[0])
+    elif speed_reduction_kmh >= speeds[-1]:
+        cost_per_veh = AASHTO_SPEED_CHANGE_COST_PER_VEH[speeds[-1]]
+    else:
+        for i in range(len(speeds) - 1):
+            if speeds[i] <= speed_reduction_kmh <= speeds[i + 1]:
+                t = (speed_reduction_kmh - speeds[i]) / (speeds[i + 1] - speeds[i])
+                cost_per_veh = (AASHTO_SPEED_CHANGE_COST_PER_VEH[speeds[i]] * (1 - t) +
+                                AASHTO_SPEED_CHANGE_COST_PER_VEH[speeds[i + 1]] * t)
+                break
+    annual_cost_m = (cost_per_veh * aadt * 365) / 1e6
+    return annual_cost_m * pv_factor_20y
+
+
+# ═══════════════════════════════════════════════════════════
+# GELİŞMİŞ KAVŞAK MALİYET MODELİ (v2)
+# ═══════════════════════════════════════════════════════════
+# Eski model: binary road/off-road → sabit maliyet
+# Yeni model: geçiş tipi + açı faktörü + yol sınıfı
+KGM_JUNCTION_COSTS = {
+    "exit": {  # Mevcut yoldan ayrılma (çıkış rampası / yavaşlama şeridi)
+        "otoyol": 45.0, "devlet_yolu_1": 18.0,
+        "devlet_yolu_2": 6.0, "il_yolu": 2.5,
+    },
+    "merge": {  # Mevcut yola bağlanma (giriş rampası / hızlanma şeridi)
+        "otoyol": 55.0, "devlet_yolu_1": 22.0,
+        "devlet_yolu_2": 8.0, "il_yolu": 3.0,
+    },
+}
+
+# Eski API uyumluluğu için sabit tablo (main.py'den referans edilebilir)
+KGM_JUNCTION_CAPEX = {
+    "otoyol": 85.0, "devlet_yolu_1": 35.0,
+    "devlet_yolu_2": 12.0, "il_yolu": 5.0,
+}
+
+
+def _junction_cost(transition_type, road_class, turn_steps_count):
+    """
+    Açı-duyarlı kavşak maliyet modeli.
+    transition_type: "exit" veya "merge"
+    turn_steps_count: 0-4 arası dönüş adımı
+    """
+    base = KGM_JUNCTION_COSTS[transition_type].get(road_class, 8.0)
+
+    # Açı faktörü: paralel birleşme ucuz, dik açı pahalı
+    if turn_steps_count <= 1:    # 0-45° — paralel merge/exit
+        angle_factor = 0.7
+    elif turn_steps_count == 2:  # 90° — dik açı
+        angle_factor = 1.0
+    elif turn_steps_count == 3:  # 135° — ters yön yakını
+        angle_factor = 1.4
+    else:                        # 180° — U-dönüşü
+        angle_factor = 1.8
+
+    return base * angle_factor
+
+
 def _heuristic(a, b):
-    return math.sqrt((a[0] - b[0])**2 + (a[1] - b[1])**2)
+    return math.sqrt((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2)
 
 
 def build_cost_grid(layers, weights, elevation=None):
@@ -45,220 +166,191 @@ def build_cost_grid(layers, weights, elevation=None):
 
 
 # ═══════════════════════════════════════════════════════════
-# AASHTO RED BOOK — HIZ DEĞİŞİM DÖNGÜSÜ MALİYETİ
+# DURUM-GENİŞLETİLMİŞ A* YÖNLENDİRİCİ (v2)
 # ═══════════════════════════════════════════════════════════
-# Referans: AASHTO Red Book Table 7-4
-# Bir araç yavaşlayıp tekrar hızlanır → ekstra yakıt + zaman + fren aşınması
-# Birim: TL / araç / (km/h hız düşüşü)    (2026 TL'ye çevrilmiş)
-
-AASHTO_SPEED_CHANGE_COST_PER_VEH = {
-    # hız düşüşü (km/h): TL/araç (yakıt + zaman + aşınma toplamı)
-    # Kaynak: AASHTO Red Book Table 7-4, 2026 TL eskalasyonu
-    10: 0.12,
-    20: 0.28,
-    30: 0.52,
-    40: 0.85,
-    50: 1.30,
-    60: 1.90,
-}
-
-
-def _speed_change_voc(speed_reduction_kmh, aadt, pv_factor_20y):
-    """
-    AASHTO Red Book'a göre hız değişim döngüsü yıllıklaştırılmış NBD maliyeti.
-    Yapay ceza değil — her araç bu maliyete gerçekten katlanır.
-    
-    Returns: Milyon TL (20 yıllık NBD)
-    """
-    # İnterpolasyon: tablodaki en yakın değere snap
-    if speed_reduction_kmh <= 0:
-        return 0.0
-    
-    speeds = sorted(AASHTO_SPEED_CHANGE_COST_PER_VEH.keys())
-    cost_per_veh = 0.0
-    
-    if speed_reduction_kmh <= speeds[0]:
-        cost_per_veh = AASHTO_SPEED_CHANGE_COST_PER_VEH[speeds[0]] * (speed_reduction_kmh / speeds[0])
-    elif speed_reduction_kmh >= speeds[-1]:
-        cost_per_veh = AASHTO_SPEED_CHANGE_COST_PER_VEH[speeds[-1]]
-    else:
-        for i in range(len(speeds) - 1):
-            if speeds[i] <= speed_reduction_kmh <= speeds[i+1]:
-                t = (speed_reduction_kmh - speeds[i]) / (speeds[i+1] - speeds[i])
-                cost_per_veh = AASHTO_SPEED_CHANGE_COST_PER_VEH[speeds[i]] * (1-t) + \
-                               AASHTO_SPEED_CHANGE_COST_PER_VEH[speeds[i+1]] * t
-                break
-    
-    annual_cost_m = (cost_per_veh * aadt * 365) / 1e6
-    return annual_cost_m * pv_factor_20y
-
-
+# State: (y, x, dir_bucket)
+#   dir_bucket 0-7: 8 pusula yönü
+#   dir_bucket 8  : başlangıç (yön yok)
+#
+# Bu sayede aynı hücreye farklı yönlerden gelen yollar
+# birbirinden bağımsız değerlendirilir — path-dependent
+# maliyet (viraj, kavşak) doğru hesaplanır.
 # ═══════════════════════════════════════════════════════════
-# KGM KAVŞAK YATIRIM MALİYETİ (Poz No. 21.xxx)
-# ═══════════════════════════════════════════════════════════
-# Bir rota mevcut yoldan ayrılır veya mevcut yola bağlanırken
-# fiziksel bir kavşak inşa edilmesi gerekir.
-# Bu yapay ceza değildir — KGM 2026 birim fiyat cetveline dayalı gerçek CAPEX.
-
-KGM_JUNCTION_CAPEX = {
-    # Kavşak tipi (yol sınıfına göre)         M₺ (2026 Poz Fiyatı)
-    "otoyol":        85.0,   # Köprülü kavşak (interchange) — KGM Poz 21.001
-    "devlet_yolu_1": 35.0,   # Yarı-köprülü / sinyalize kavşak — KGM Poz 21.010
-    "devlet_yolu_2": 12.0,   # Eşdüzey sinyalize kavşak — KGM Poz 21.020
-    "il_yolu":        5.0,   # Basit eşdüzey kavşak — KGM Poz 21.030
-}
-
 
 def find_path(cost_grid, start, end, elevation=None, road_network=None,
               road_class="devlet_yolu_2", strategy_mode="brownfield",
               slope_grid=None, hydro_grid=None,
               cell_size_y=100.0, cell_size_x=100.0, aadt=5000):
     """
-    LCCA Tabanlı A* Yönlendirici
+    LCCA Tabanlı Durum-Genişletilmiş A* Yönlendirici.
 
+    State: (y, x, dir_bucket)
     Maliyet fonksiyonu:
       cost(cell) = LCCA_NBD(CAPEX + OPEX + VOC)
-                 + AASHTO_Speed_Change_VOC  (yön değişimi varsa)
-                 + KGM_Junction_CAPEX       (yol ↔ arazi geçişi varsa)
+                 + AASHTO_Speed_Change_VOC  (yön değişimi → dönüş adımından)
+                 + KGM_Junction_CAPEX       (yol ↔ arazi geçişi, açı-duyarlı)
 
     Yapay ceza / ödül yoktur. Tüm birimler M₺ (Net Bugünkü Değer).
     """
     rows, cols = cost_grid.shape
-    open_set = [(0.0, start, (0, 0))]
+    start_state = (start[0], start[1], _NO_DIR)
+    _counter = 0  # Heap tie-breaker — aynı f-score'da tuple karşılaştırma hatasını önler
+    open_set = [(0.0, _counter, start_state)]
     came_from = {}
-    g_score = {start: 0.0}
-    directions = [(0, 1), (1, 0), (0, -1), (-1, 0), (1, 1), (1, -1), (-1, 1), (-1, -1)]
+    g_score = {start_state: 0.0}
+    closed = set()  # Expand edilmiş state'ler — her state yalnızca bir kez işlenir
 
     std = ROAD_CLASSES.get(road_class, ROAD_CLASSES["devlet_yolu_2"])
     design_speed = std["design_speed_range"][1]
     grade_limit = std["max_grade_mountain"] / 100.0
 
-    # LCCA sabitler
+    # LCCA sabitleri
     _min_voc = sum(AASHTO_USER_COSTS["motorway"].values())
     _min_maint = 0.42 + 0.13
     _pv_factor = 9.818  # 20 yıl, %8 iskonto
     _aadt = aadt
 
     min_cell_length = min(cell_size_y, cell_size_x)
-    min_theoretical_npv_per_cell = ((_min_voc * _aadt * 365 / 1e6) + _min_maint) * _pv_factor * (min_cell_length / 1000.0)
+    min_npv_per_cell = ((_min_voc * _aadt * 365 / 1e6) + _min_maint) * _pv_factor * (min_cell_length / 1000.0)
+
+    # Hedef yüksekliği (arazi-bilinçli heuristik için)
+    target_elev = float(elevation[end[0], end[1]]) if elevation is not None else None
 
     while open_set:
-        _, current, last_dir = heapq.heappop(open_set)
+        f_current, _, current_state = heapq.heappop(open_set)
+        cy, cx, cur_dir = current_state
 
-        if current == end:
+        # ── Hedefe ulaşıldı mı? (herhangi bir yönle) ──
+        if (cy, cx) == end:
             path = []
-            while current in came_from:
-                path.append(current)
-                current = came_from[current][0]
+            st = current_state
+            while st in came_from:
+                path.append((st[0], st[1]))
+                st = came_from[st]
             path.append(start)
             return path[::-1]
 
-        # Stale entry check - if we already found a better g score for this node, skip this heap item
-        if g_score.get(current, float('inf')) < _ - min_theoretical_npv_per_cell * 0.9: # Basic f-score check
-            # For true A* correctness without direction in state, this is tricky. 
-            # Removing the aggressive skip to ensure path is ALWAYS found if it exists.
-            pass
+        # Closed set kontrolü — bu state zaten expand edildiyse atla
+        if current_state in closed:
+            continue
+        closed.add(current_state)
 
-        for dy, dx in directions:
-            ny, nx = current[0] + dy, current[1] + dx
-            if 0 <= ny < rows and 0 <= nx < cols:
+        # ── Mevcut hücrenin yol durumu ──
+        current_on_road = False
+        if road_network is not None:
+            y_min_c = max(0, cy - 2); y_max_c = min(rows, cy + 3)
+            x_min_c = max(0, cx - 2); x_max_c = min(cols, cx + 3)
+            if np.max(road_network[y_min_c:y_max_c, x_min_c:x_max_c]) > 0.15:
+                current_on_road = True
 
-                risk_score = float(cost_grid[ny, nx])
-                is_diagonal = (dy != 0 and dx != 0)
+        for dir_i, (dy, dx) in enumerate(_DIRECTIONS):
+            ny, nx = cy + dy, cx + dx
+            if not (0 <= ny < rows and 0 <= nx < cols):
+                continue
 
-                # ── MEVCUT YOL ALGILAMA ──
-                y_c, x_c = current
-                current_on_road = False
-                if road_network is not None:
-                    y_min_c = max(0, y_c - 2); y_max_c = min(rows, y_c + 3)
-                    x_min_c = max(0, x_c - 2); x_max_c = min(cols, x_c + 3)
-                    if np.max(road_network[y_min_c:y_max_c, x_min_c:x_max_c]) > 0.15:
-                        current_on_road = True
+            new_dir = dir_i
+            new_state = (ny, nx, new_dir)
+            turn = _turn_steps(cur_dir, new_dir)
 
-                is_on_road = False
-                if strategy_mode == "greenfield":
-                    is_on_road = False
-                else:
-                    road_signal = 0.0
-                    if road_network is not None:
-                        y_min = max(0, ny - 2); y_max = min(rows, ny + 3)
-                        x_min = max(0, nx - 2); x_max = min(cols, nx + 3)
-                        road_signal = float(np.max(road_network[y_min:y_max, x_min:x_max]))
-                    if road_signal > 0.15:
-                        is_on_road = True
+            risk_score = float(cost_grid[ny, nx])
+            # Knight hamlesi (2-hücre atlama) — ara hücre de değerlendirilmeli
+            is_knight = (abs(dy) + abs(dx)) >= 3  # Knight: |dy|+|dx| = 3
+            is_diagonal = (dy != 0 and dx != 0)
 
-                # ── GERÇEK MESAFESİ ──
-                horiz_dist = math.sqrt((dy * cell_size_y)**2 + (dx * cell_size_x)**2)
+            # Knight hamlesi: ara hücre risk ortalamasını al
+            if is_knight:
+                mid_y, mid_x = cy + dy // 2, cx + dx // 2
+                # dy veya dx 2 ise, tam orta nokta; 1 ise ceil/floor
+                if abs(dy) == 2:
+                    mid_y = cy + (1 if dy > 0 else -1)
+                if abs(dx) == 2:
+                    mid_x = cx + (1 if dx > 0 else -1)
+                if 0 <= mid_y < rows and 0 <= mid_x < cols:
+                    risk_score = (risk_score + float(cost_grid[mid_y, mid_x])) / 2
 
-                # ── EĞİM ──
-                grade = 0.0
-                if elevation is not None:
-                    elev_current = float(elevation[current[0], current[1]])
-                    elev_next = float(elevation[ny, nx])
-                    elev_diff = abs(elev_next - elev_current)
-                    if horiz_dist > 0:
-                        grade = elev_diff / horiz_dist
+            # ── Komşunun yol durumu ──
+            is_on_road = False
+            if strategy_mode != "greenfield" and road_network is not None:
+                y_min = max(0, ny - 2); y_max = min(rows, ny + 3)
+                x_min = max(0, nx - 2); x_max = min(cols, nx + 3)
+                if float(np.max(road_network[y_min:y_max, x_min:x_max])) > 0.15:
+                    is_on_road = True
 
-                # ── KGM SEGMENT PENCERELEMESİ ──
-                context_factor = 1.0
-                if slope_grid is not None:
-                    context_indices = []
-                    for step in range(1, 11):
-                        cy, cx = ny + dy * step, nx + dx * step
-                        if 0 <= cy < rows and 0 <= cx < cols:
-                            context_indices.append((cy, cx))
-                        else:
-                            break
-                    if context_indices:
-                        context_slopes = [float(slope_grid[cy, cx]) for cy, cx in context_indices]
-                        avg_context_slope = sum(context_slopes) / len(context_slopes)
-                        if avg_context_slope > 0.2:
-                            context_factor = 1.0 + (avg_context_slope * 3.5)
+            # ── GERÇEK MESAFESİ ──
+            horiz_dist = math.sqrt((dy * cell_size_y) ** 2 + (dx * cell_size_x) ** 2)
 
-                # ── TEK DOĞRULUK KAYNAĞI: LCCA NBD (M₺) ──
-                hydro_score = 0.0
-                if hydro_grid is not None:
-                    hydro_score = float(hydro_grid[ny, nx])
+            # ── EĞİM ──
+            grade = 0.0
+            if elevation is not None:
+                elev_diff = abs(float(elevation[ny, nx]) - float(elevation[cy, cx]))
+                if horiz_dist > 0:
+                    grade = elev_diff / horiz_dist
 
-                move_cost_mn_tl = calculate_cell_lcca(
-                    grade, is_on_road, is_diagonal, risk_score, horiz_dist,
-                    road_class=road_class, strategy_mode=strategy_mode,
-                    aadt=aadt, hydro_score=hydro_score
-                ) * context_factor
+            # ── KGM SEGMENT PENCERELEMESİ ──
+            # İleri bakış: hareket yönünde 5 hücre ileriye bak
+            context_factor = 1.0
+            if slope_grid is not None:
+                # Birim yön vektörü (normalize edilmiş)
+                dir_len = math.sqrt(dy*dy + dx*dx)
+                udy, udx = dy / dir_len, dx / dir_len
+                context_indices = []
+                for step in range(1, 8):
+                    fy = int(round(ny + udy * step))
+                    fx = int(round(nx + udx * step))
+                    if 0 <= fy < rows and 0 <= fx < cols:
+                        context_indices.append((fy, fx))
+                    else:
+                        break
+                if context_indices:
+                    avg_slope = sum(float(slope_grid[fy, fx]) for fy, fx in context_indices) / len(context_indices)
+                    if avg_slope > 0.2:
+                        context_factor = 1.0 + (avg_slope * 3.5)
 
-                # ── KGM KAVŞAK MALİYETİ (YOL ↔ ARAZİ GEÇİŞİ) ──
-                # Mevcut yoldan ayrılır veya bağlanırken kavşak inşaatı gerekir.
-                # Bu KGM Poz fiyatıdır, yapay ceza değildir.
-                if current_on_road != is_on_road:
-                    junction_capex = KGM_JUNCTION_CAPEX.get(road_class, 12.0)
-                    move_cost_mn_tl += junction_capex
+            # ── TEK DOĞRULUK KAYNAĞI: LCCA NBD (M₺) ──
+            hydro_score = float(hydro_grid[ny, nx]) if hydro_grid is not None else 0.0
 
-                # ── AASHTO VOC: HIZ DEĞİŞİM DÖNGÜSÜ ──
-                # Mevcut yol üzerindeyken: dönüş cezası yok (yol zaten var)
-                # Yeni yol açılırken: AASHTO Red Book Table 7-4 uygulanır
-                if not is_on_road and last_dir != (0, 0) and (dy, dx) != last_dir:
-                    dot_p = dy * last_dir[0] + dx * last_dir[1]
-                    # dot_p: 2 (aynı yön), 1 (45°), 0 (90°), -1 (135°), -2 (180°)
-                    # Normalize: dot_p / 2 → 1.0 (aynı) ... -1.0 (ters)
-                    norm = max(-1.0, min(1.0, dot_p / 2.0))
+            move_cost = calculate_cell_lcca(
+                grade, is_on_road, is_diagonal, risk_score, horiz_dist,
+                road_class=road_class, strategy_mode=strategy_mode,
+                aadt=aadt, hydro_score=hydro_score
+            ) * context_factor
 
-                    # Hız düşüşü tahmini: AASHTO operating speed model
-                    # Düz yolda V_design hızla gider, virajda yavaşlar
-                    # speed_reduction ≈ (1 - cos(theta/2)) * V_design
-                    # theta=45° → ~4 km/h, theta=90° → ~15 km/h, theta=135° → ~30 km/h
-                    speed_reduction = (1.0 - max(0, norm)) * design_speed * 0.35
+            # ── GELİŞMİŞ KAVŞAK MALİYETİ (v2) ──
+            # Yol ↔ arazi geçişinde açı-duyarlı maliyet
+            if current_on_road and not is_on_road:
+                move_cost += _junction_cost("exit", road_class, turn)
+            elif not current_on_road and is_on_road:
+                move_cost += _junction_cost("merge", road_class, turn)
 
-                    move_cost_mn_tl += _speed_change_voc(speed_reduction, _aadt, _pv_factor)
+            # ── AASHTO VOC: HIZ DEĞİŞİM DÖNGÜSÜ (v3 — 16 yön) ──
+            if not is_on_road and turn > 0:
+                angle_ratio = turn / 8.0  # 0.0 (düz) → 1.0 (U-dönüşü, 180°)
+                speed_reduction = angle_ratio * design_speed * 0.35
+                move_cost += _speed_change_voc(speed_reduction, _aadt, _pv_factor)
 
-                tentative_g = g_score[current] + move_cost_mn_tl
-                if (ny, nx) not in g_score or tentative_g < g_score[(ny, nx)]:
-                    g_score[(ny, nx)] = tentative_g
-                    came_from[(ny, nx)] = (current, (dy, dx))
+            tentative_g = g_score[current_state] + move_cost
 
-                    geom_dist = math.sqrt((ny - end[0])**2 + (nx - end[1])**2)
-                    h_score = geom_dist * min_theoretical_npv_per_cell
+            if tentative_g < g_score.get(new_state, float('inf')):
+                g_score[new_state] = tentative_g
+                came_from[new_state] = current_state
 
-                    heapq.heappush(open_set, (tentative_g + h_score, (ny, nx), (dy, dx)))
+                # ── ARAZİ-BİLİNÇLİ HEURİSTİK (v2) ──
+                geom_dist = math.sqrt((ny - end[0]) ** 2 + (nx - end[1]) ** 2)
+                h_base = geom_dist * min_npv_per_cell
+
+                h_elev = 0.0
+                if target_elev is not None and elevation is not None and geom_dist > 0:
+                    elev_remaining = abs(float(elevation[ny, nx]) - target_elev)
+                    # Yükseklik farkını karşılamak için gereken minimum hücre sayısı
+                    max_elev_per_cell = grade_limit * min_cell_length
+                    if max_elev_per_cell > 0:
+                        min_cells_for_elev = elev_remaining / max_elev_per_cell
+                        h_elev = min_cells_for_elev * min_npv_per_cell
+
+                h_score = max(h_base, h_elev)  # Her iki alt-sınırın maksimumu (admissible)
+                _counter += 1
+                heapq.heappush(open_set, (tentative_g + h_score, _counter, new_state))
+
     return None
 
 
@@ -266,9 +358,7 @@ def find_path_multiresolution(cost_grid, start, end, elevation=None, road_networ
                               road_class="devlet_yolu_2", strategy_mode="brownfield",
                               slope_grid=None, hydro_grid=None,
                               cell_size_y=100.0, cell_size_x=100.0, aadt=5000):
-    """
-    Çok çözünürlüklü yol bulma — önce kaba, sonra ince.
-    """
+    """Çok çözünürlüklü yol bulma — önce kaba, sonra ince."""
     # Kaba arama (1/4 çözünürlük)
     factor = 4
     small_cost = cost_grid[::factor, ::factor]
@@ -324,10 +414,10 @@ def find_path_multiresolution(cost_grid, start, end, elevation=None, road_networ
         local_start = (seg_start_y - y_min_b, seg_start_x - x_min_b)
         local_end = (seg_end_y - y_min_b, seg_end_x - x_min_b)
 
-        local_start = (max(0, min(local_start[0], sub_cost.shape[0]-1)),
-                       max(0, min(local_start[1], sub_cost.shape[1]-1)))
-        local_end = (max(0, min(local_end[0], sub_cost.shape[0]-1)),
-                     max(0, min(local_end[1], sub_cost.shape[1]-1)))
+        local_start = (max(0, min(local_start[0], sub_cost.shape[0] - 1)),
+                       max(0, min(local_start[1], sub_cost.shape[1] - 1)))
+        local_end = (max(0, min(local_end[0], sub_cost.shape[0] - 1)),
+                     max(0, min(local_end[1], sub_cost.shape[1] - 1)))
 
         seg_path = find_path(sub_cost, local_start, local_end,
                              elevation=sub_elev, road_network=sub_road,
@@ -343,10 +433,6 @@ def find_path_multiresolution(cost_grid, start, end, elevation=None, road_networ
             else:
                 full_path.extend(global_seg)
         else:
-            # Eğer lokal segment bulunamazsa, sahte düz hat çizme.
-            # Başarısızlığı raporla ki mühendislik kısıtları gözden geçirilsin.
             return None
-
-
 
     return full_path if full_path else None

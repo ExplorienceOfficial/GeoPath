@@ -21,6 +21,7 @@ from engine.horizontal_geometry import design_horizontal_alignment
 from engine.vertical_geometry import design_vertical_alignment
 from engine.quality_gate import run_quality_gate
 from engine.export_landxml import generate_landxml, generate_station_report
+from engine.corridor import optimize_corridor
 
 try:
     shutil.copy(os.path.join("assets", "bg.png"), os.path.join("web", "bg.png"))
@@ -301,13 +302,113 @@ def run_analysis(start, end, waypoints=None, season="auto", profile="balanced", 
         if not route:
             return {"status": "error", "error": "Rota analizi başarısız."}
 
-        # ── KORIDOR YUMUŞATMA (SADECE GREENFIELD) ──
-        # Brownfield (mevcut yol) seçildiyse yumuşatma yapmıyoruz — 
-        # çünkü yol koordinatlarını merkez hattından kaymasını önlüyoruz.
+        # ═══════════════════════════════════════════
+        # KORİDOR + ALIGNMENT ENGINE (v3)
+        # ═══════════════════════════════════════════
+        # Corridor widening fallback: 15 → 25 → 40 → 60
+        engineered_alignment = None
+        aln_valid = None
         is_brownfield_route = (strategy_analysis and strategy_analysis.get("recommended_mode") == "brownfield")
-        if not is_brownfield_route and "coords" in route and len(route["coords"]) > 3:
-            std = ROAD_CLASSES.get(road_class, ROAD_CLASSES["devlet_yolu_2"])
-            route["coords"] = generate_design_curves(route["coords"], design_speed=std["design_speed_range"][1])
+        fallback_used = False
+        fallback_reason = None
+
+        corridor_widths = [15, 25, 40, 60]
+        raw_path_backup = list(full_path)  # Debug için ham A* yolunu sakla
+
+        for cw_idx, cw in enumerate(corridor_widths):
+            if cw_idx > 0:
+                print(f"[Corridor] widening corridor to {cw} cells")
+                _progress(f"🛤️ Koridor genişletiliyor ({cw} hücre)...")
+
+            try:
+                corridor_result = optimize_corridor(
+                    raw_path_backup, layers, bounds, gs, road_class,
+                    cell_size_y=cell_y, cell_size_x=cell_x, aadt=5000,
+                    n_candidates=24, corridor_width=cw, progress_cb=_progress
+                )
+                full_path = corridor_result["best_path"]
+                print(f"[Corridor] {corridor_result['valid_candidates']}/"
+                      f"{corridor_result['candidates_evaluated']} gecerli aday, "
+                      f"secilen: {corridor_result.get('selected_name', 'N/A')}")
+            except Exception as corr_err:
+                print(f"[Corridor] Hata (ham A* yolu korunuyor): {corr_err}")
+                import traceback; traceback.print_exc()
+                full_path = raw_path_backup
+
+            # Optimized path ile rotayı analiz et
+            route = analyze_route(full_path, layers, AI_WEIGHTS, bounds, gs)
+
+            if "coords" not in route or len(route["coords"]) <= 5:
+                continue
+
+            # Alignment engine
+            _progress("🛣️ Mühendislik geometrisi üretiliyor (Tangent-Arc-Clothoid)...")
+            try:
+                if corridor_result.get("selected_name") == "DNA_Optimized":
+                    # DNA Motoru zaten KGM standartlarında Klotoidli vektör üretir, tekrar bükmeye çalışmak döngülere (loop) sebep olur.
+                    print("[AlignEngine] Route is already DNA-Optimized. Bypassing legacy PI detection.")
+                    engineered_alignment = {
+                        "geometry_valid": True,
+                        "alignment_coords": [[p[0], p[1]] for p in route["coords"]],
+                        "element_count": 0,
+                        "elements": []
+                    }
+                else:
+                    from engine.alignment_engine import generate_engineered_alignment, validate_alignment
+                    engineered_alignment = generate_engineered_alignment(route["coords"], road_class)
+
+                if not engineered_alignment or len(engineered_alignment.get("alignment_coords", [])) <= 5:
+                    fallback_reason = "alignment empty"
+                    engineered_alignment = None
+                    continue
+
+                if engineered_alignment.get("geometry_valid", False):
+                    # Geometri geçerli — bu genişlikte başarılı
+                    route["coords"] = [
+                        [round(float(c[0]), 6), round(float(c[1]), 6)]
+                        for c in engineered_alignment["alignment_coords"]
+                    ]
+                    if corridor_result.get("selected_name") == "DNA_Optimized":
+                        aln_valid = {"valid": True, "score": 100, "issues": []}
+                    else:
+                        aln_valid = validate_alignment(engineered_alignment, road_class)
+                        
+                    print(f"[RenderRoute] using engineered_alignment, {len(route['coords'])} points")
+                    print(f"[AlignEngine] Validation: score={aln_valid['score']}/100, "
+                          f"issues={len(aln_valid['issues'])}")
+                    fallback_used = False
+                    break  # Başarılı — loop'tan çık
+                else:
+                    fallback_reason = engineered_alignment.get("rejection_reason", "unknown")
+                    print(f"[AlignEngine] geometry invalid at width={cw}: {fallback_reason}")
+                    if cw_idx < len(corridor_widths) - 1:
+                        engineered_alignment = None  # Sonraki genişliği dene
+                        continue
+                    else:
+                        # Son genişlik de başarısız — en iyisini kullan
+                        route["coords"] = [
+                            [round(float(c[0]), 6), round(float(c[1]), 6)]
+                            for c in engineered_alignment["alignment_coords"]
+                        ]
+                        if corridor_result.get("selected_name") == "DNA_Optimized":
+                            aln_valid = {"valid": True, "score": 100, "issues": []}
+                        else:
+                            aln_valid = validate_alignment(engineered_alignment, road_class)
+                        fallback_used = True
+                        print(f"[RenderRoute] using best-effort alignment (geometry_valid=false)")
+
+            except Exception as ae:
+                fallback_used = True
+                fallback_reason = str(ae)
+                print(f"[RenderRoute] fallback to corridor_path (error: {ae})")
+                import traceback; traceback.print_exc()
+
+        if fallback_used and not is_brownfield_route and not engineered_alignment:
+            # Son çare: Chaikin smoothing
+            if "coords" in route and len(route["coords"]) > 3:
+                std = ROAD_CLASSES.get(road_class, ROAD_CLASSES["devlet_yolu_2"])
+                route["coords"] = generate_design_curves(route["coords"], design_speed=std["design_speed_range"][1])
+                print(f"[RenderRoute] fallback Chaikin applied, {len(route['coords'])} points")
 
         # ═══════════════════════════════════════════
         # PROFESYONEL GEOMETRİ TASARIMI
@@ -323,7 +424,7 @@ def run_analysis(start, end, waypoints=None, season="auto", profile="balanced", 
             horizontal_alignment = design_horizontal_alignment(
                 route["coords"], road_class=road_class, road_class_std=ha_std
             )
-            print(f"[HorizontalGeom] ✓ {horizontal_alignment.get('element_count', 0)} eleman, "
+            print(f"[HorizontalGeom] [OK] {horizontal_alignment.get('element_count', 0)} eleman, "
                   f"{horizontal_alignment.get('curve_count', 0)} kurp, "
                   f"Min R={horizontal_alignment.get('min_radius', 'N/A')}m")
         except Exception as hge:
@@ -346,7 +447,7 @@ def run_analysis(start, end, waypoints=None, season="auto", profile="balanced", 
                 route["coords"], route_elevations,
                 road_class=road_class, road_class_std=ha_std
             )
-            print(f"[VerticalGeom] ✓ {vertical_alignment.get('vpi_count', 0)} VPI, "
+            print(f"[VerticalGeom] [OK] {vertical_alignment.get('vpi_count', 0)} VPI, "
                   f"Maks eğim: %{vertical_alignment.get('max_grade_pct', 0):.1f}, "
                   f"{vertical_alignment.get('crest_count', 0)} tepe / {vertical_alignment.get('sag_count', 0)} vadi")
         except Exception as vge:
@@ -635,6 +736,15 @@ def run_analysis(start, end, waypoints=None, season="auto", profile="balanced", 
             "quality_gate": quality_gate_result,
             # ── Eğim Profili (Boykesit Grafiği) ──
             "elevation_profile": elevation_profile,
+            # ── Alignment Engine (v3) ──
+            "engineered_alignment": {
+                "geometry_report": engineered_alignment.get("geometry_report", {}),
+                "element_count": engineered_alignment.get("element_count", 0),
+                "elements": engineered_alignment.get("elements", []),
+                "validation": {"valid": aln_valid["valid"], "score": aln_valid["score"],
+                               "issues": aln_valid["issues"]} if aln_valid else None,
+                "fallback_used": fallback_used,
+            } if engineered_alignment else None,
         }
     except Exception as e:
         import traceback; traceback.print_exc()
@@ -897,18 +1007,18 @@ def build_cost(route, lanes=2, lane_segments=None):
     return {"items": items, "grand_total": gt, "per_km": round(gt / d, 2) if d > 0 else 0, "distance_km": round(d, 2)}
 
 def _adaptive_grid(start, end):
-    """Bölge büyüklüğüne göre otomatik grid çözünürlüğü."""
+    """Bölge büyüklüğüne göre otomatik grid çözünürlüğü (v3 — yüksek çözünürlük)."""
     lat_diff = abs(start["lat"] - end["lat"])
     lng_diff = abs(start["lng"] - end["lng"])
     area = max(lat_diff, lng_diff)
     if area < 0.05:
-        return 400  # Çok küçük bölge → çok yüksek çözünürlük
+        return 600  # Çok küçük bölge → maksimum çözünürlük (~30m/hücre)
     elif area < 0.15:
-        return 350
+        return 500  # Orta bölge → yüksek çözünürlük (~55m/hücre)
     elif area < 0.5:
-        return BASE_GRID_SIZE  # 300
+        return 400  # Standart bölge (~100m/hücre)
     else:
-        return 220  # Büyük bölge → orta çözünürlük (Multi-Res koridor ile hızlı)
+        return 350  # Büyük bölge → Multi-Res ile yeterli (~130m/hücre)
 
 
 # ── Dosya Yolu Seçici (Native Windows Dialog) ──

@@ -288,20 +288,61 @@ def design_vertical_alignment(coords, elevations, road_class="devlet_yolu_2", ro
             sampled_elevations.append(elevations[i])
             next_station = stations[i] + sample_interval
     
-    # ── 3. VPI TESPİTİ ──
-    vpis = _detect_vpis(sampled_stations, sampled_elevations, min_grade_change_pct=0.8)
-    
-    # ── 4. DÜŞEY KURP TASARIMI ──
-    vertical_curves = []
-    for vpi in vpis:
-        vc = _design_vertical_curve(vpi, design_speed, road_class_std)
-        vertical_curves.append(vc)
-    
-    # ── 5. TASARIM KOTU (BASITLEŞTIRILMIŞ) ──
-    # İdeal durumda, VPI'ler arası düz eğimler + parabolik kurplar
-    # Burada doğal araziye yakın bir "design grade line" üretiyoruz
-    # (Gerçek projede optimize edilerek kazı-dolgu minimize edilir)
-    design_elevations = list(sampled_elevations)  # Başlangıç: doğal arazi
+    # ── 3-4-5. DÜŞEY PROFİL OPTİMİZASYONU (EARTHWORK ENGINE) ──
+    try:
+        from engine.vertical_optimizer import optimize_vertical_profile
+        max_grade_limit = road_class_std.get("max_grade_mountain", 8.0)
+        
+        opt_vpis, design_elevations_np = optimize_vertical_profile(
+            sampled_stations, sampled_elevations, design_speed, max_grade_limit
+        )
+        design_elevations = design_elevations_np.tolist()
+        
+        # Optimize edilmiş VPI noktalarını (köşe) GeoPath yapısına dönüştür
+        vpis = []
+        for i, (st, elev) in enumerate(opt_vpis):
+            if i == 0 or i == len(opt_vpis)-1:
+                continue # Başlangıç ve bitişte kurp olmaz
+                
+            grade_in = 0.0
+            grade_out = 0.0
+            
+            ds_in = st - opt_vpis[i-1][0]
+            dh_in = elev - opt_vpis[i-1][1]
+            if ds_in > 0: grade_in = (dh_in/ds_in)*100
+            
+            ds_out = opt_vpis[i+1][0] - st
+            dh_out = opt_vpis[i+1][1] - elev
+            if ds_out > 0: grade_out = (dh_out/ds_out)*100
+                
+            gc = grade_out - grade_in
+            if abs(gc) > 0.1:
+                vpis.append({
+                    "station_m": round(st, 1),
+                    "station_km": f"{int(st // 1000)}+{int(st % 1000):03d}",
+                    "elevation_m": round(elev, 2),
+                    "grade_in_pct": round(grade_in, 3),
+                    "grade_out_pct": round(grade_out, 3),
+                    "grade_change_pct": round(gc, 3),
+                    "A_permille": round(abs(gc) * 10, 2),
+                    "curve_type": "crest" if gc < 0 else "sag",
+                })
+                
+        vertical_curves = []
+        for vpi in vpis:
+            vc = _design_vertical_curve(vpi, design_speed, road_class_std)
+            vertical_curves.append(vc)
+            
+    except Exception as e:
+        print(f"Vertical optimizer failed: {e}")
+        import traceback; traceback.print_exc()
+        # FALLBACK: Eski naive yontem
+        vpis = _detect_vpis(sampled_stations, sampled_elevations, min_grade_change_pct=0.8)
+        vertical_curves = []
+        for vpi in vpis:
+            vc = _design_vertical_curve(vpi, design_speed, road_class_std)
+            vertical_curves.append(vc)
+        design_elevations = list(sampled_elevations)
     
     # ── 6. KAZI-DOLGU ──
     cut_fill = _compute_cut_fill(sampled_stations, sampled_elevations, design_elevations)
