@@ -36,7 +36,7 @@ Sistem, **Karayolları Genel Müdürlüğü (KGM)** mühendislik standartların�
 
 1. Repoyu bilgisayarınıza klonlayın:
    ```bash
-   git clone [https://github.com/kagankarki/GeoPath.git](https://github.com/ExplorienceOfficial/GeoPath.git)
+   git clone https://github.com/ExplorienceOfficial/GeoPath.git
    cd GeoPath
    ```
 
