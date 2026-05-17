@@ -1,0 +1,27 @@
+{
+  "type": "FeatureCollection",
+  "name": "Arkeolojik_Sit_Alanlari_Ornek",
+  "features": [
+    {
+      "type": "Feature",
+      "properties": {
+        "ALAN_ADI": "Efes Antik Kenti Çevresi (Örnek Koruma Bölgesi)",
+        "DERECE": "1. Derece Arkeolojik Sit",
+        "KORUMA": "Kesin Korunacak Alan",
+        "KURUM": "Kültür ve Turizm Bakanlığı"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [27.33, 37.93],
+            [27.35, 37.93],
+            [27.35, 37.95],
+            [27.33, 37.95],
+            [27.33, 37.93]
+          ]
+        ]
+      }
+    }
+  ]
+}

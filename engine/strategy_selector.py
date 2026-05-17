@@ -146,21 +146,23 @@ def evaluate_strategies(greenfield_path, brownfield_path, layers, road_class="de
     g_total = sum(g_scores[k] * KGM_CRITERIA_WEIGHTS[k] for k in KGM_CRITERIA_WEIGHTS)
     b_total = sum(b_scores[k] * KGM_CRITERIA_WEIGHTS[k] for k in KGM_CRITERIA_WEIGHTS)
     
+    # İnce ayar: Mevcut yol (Brownfield) senaryosuna +12 puanlık stratejik avantaj.
+    # Bu sayede normal şartlarda mevcut yolu tercih eder ancak yeni rota GERÇEKTEN
+    # çok büyük bir avantaj (ör. devasa bir dağı dolaşmak yerine kısa bir tünel) 
+    # sağlıyorsa Greenfield seçilir.
+    b_total += 12.0  
+    
     # ── Karar ──
     reasons = []
     
-    if b_total > g_total:
+    if b_total >= g_total:
         recommendation = "brownfield"
         confidence = min(0.95, 0.5 + (b_total - g_total) / 100)
-        reasons.append(f"Mevcut koridor ÇKA puanı ({b_total:.1f}) > Yeni güzergah ({g_total:.1f})")
-    elif g_total > b_total:
+        reasons.append(f"Mevcut koridor kullanımı makul bulundu. ÇKA: Mevcut({b_total:.1f}) vs Yeni({g_total:.1f})")
+    else:
         recommendation = "greenfield"
         confidence = min(0.95, 0.5 + (g_total - b_total) / 100)
-        reasons.append(f"Yeni güzergah ÇKA puanı ({g_total:.1f}) > Mevcut koridor ({b_total:.1f})")
-    else:
-        recommendation = "brownfield"  # Eşitlikte mevcut yol tercih edilir
-        confidence = 0.5
-        reasons.append("Her iki alternatif eşit ÇKA puanı aldı — mevcut koridor tercih edilir.")
+        reasons.append(f"Yeni güzergah belirgin şekilde daha verimli. ÇKA puanı ({g_total:.1f}) > Mevcut koridor ({b_total:.1f})")
     
     # ── Kriter Bazlı Açıklama ──
     for key in KGM_CRITERIA_WEIGHTS:

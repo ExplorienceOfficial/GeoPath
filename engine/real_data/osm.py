@@ -126,12 +126,15 @@ def fetch_osm_features(bounds, grid_size, progress_cb=None):
     query = f"""
     [out:json][timeout:40][maxsize:26214400];
     (
-      // ━━━ HİDROLOJİ (Su kaynakları + taşkın bölgeleri) ━━━
+      // ━━━ HİDROLOJİ (Su kaynakları, Deniz + taşkın bölgeleri) ━━━
       node["natural"="water"]({bbox});
       way["natural"="water"]({bbox});
+      relation["natural"="water"]({bbox});
+      way["natural"="coastline"]({bbox});
+      node["place"="sea"]({bbox});
+      node["natural"="strait"]({bbox});
       way["waterway"]({bbox});
       node["waterway"]({bbox});
-      relation["natural"="water"]({bbox});
       way["natural"="wetland"]({bbox});
       way["flood_prone"="yes"]({bbox});
       way["waterway"="riverbank"]({bbox});
@@ -242,7 +245,7 @@ def fetch_osm_features(bounds, grid_size, progress_cb=None):
             continue
 
         # Ön değerlendirme ve sayaçlar (Eleman başına 1 kere çağrılır)
-        is_water = tags.get("natural") == "water" or "waterway" in tags
+        is_water = tags.get("natural") in ("water", "coastline", "bay", "strait") or "waterway" in tags or tags.get("place") == "sea"
         wtype = tags.get("waterway", "")
         is_wetland = tags.get("natural") == "wetland"
         if is_water or is_wetland: water_count += 1
@@ -285,7 +288,11 @@ def fetch_osm_features(bounds, grid_size, progress_cb=None):
         for y, x in full_grid_points:
             # ── Su kaynakları → Hidroloji + Taşkın ──
             if is_water:
-                if wtype in ("river", "canal", "riverbank"):
+                if tags.get("natural") in ("coastline", "sea", "bay", "strait") or tags.get("place") == "sea":
+                    # Deniz çok güçlü su etkisi (büyük cap) yaratır
+                    _apply_influence(hydrology, y, x, radius=12, intensity=1.0)
+                    _apply_influence(flood_risk, y, x, radius=6, intensity=0.5)
+                elif wtype in ("river", "canal", "riverbank"):
                     _apply_influence(hydrology, y, x, radius=5, intensity=0.9)
                     _apply_influence(flood_risk, y, x, radius=10, intensity=0.7)
                 elif wtype in ("stream", "drain", "ditch"):

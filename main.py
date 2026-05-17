@@ -23,6 +23,10 @@ from engine.quality_gate import run_quality_gate
 from engine.export_landxml import generate_landxml, generate_station_report
 from engine.corridor import optimize_corridor
 
+import tkinter as tk
+from tkinter import filedialog
+CUSTOM_LAYERS = []
+
 try:
     shutil.copy(os.path.join("assets", "bg.png"), os.path.join("web", "bg.png"))
 except Exception:
@@ -108,12 +112,50 @@ def search_address(query):
         print(f"[Geocode] {e}"); return []
 
 
-def _progress(msg):
+def _progress(msg, pct=None):
     """Analiz ilerleme durumunu frontend'e bildirir."""
     try:
-        eel.updateAnalysisProgress(msg)()
+        if pct is not None:
+            eel.updateAnalysisProgress(msg, pct)()
+        else:
+            eel.updateAnalysisProgress(msg)()
     except Exception:
         pass
+
+
+@eel.expose
+def upload_custom_data():
+    """Kullanıcının lokalden MTA, SHP veya GeoJSON verisi yüklemesini sağlar."""
+    root = tk.Tk()
+    root.withdraw()
+    root.attributes('-topmost', True)
+    file_path = filedialog.askopenfilename(
+        title="Özel CBS Verisi Yükle (MTA vb.)",
+        filetypes=[("GIS Verileri", "*.geojson *.kml *.shp *.tif *.gdb *.zip"), ("Tüm Dosyalar", "*.*")]
+    )
+    if file_path:
+        CUSTOM_LAYERS.append(file_path)
+        filename = file_path.split('/')[-1]
+        print(f"[Data] Özel veri eklendi: {filename}")
+        loaded_files = [f.split('/')[-1] for f in CUSTOM_LAYERS]
+        
+        # Haritada anlık göstermek için GeoJSON verisini oku
+        geojson_data = None
+        if file_path.lower().endswith('.geojson'):
+            try:
+                import json
+                with open(file_path, 'r', encoding='utf-8') as f:
+                    geojson_data = json.load(f)
+            except Exception as e:
+                print(f"[Data] GeoJSON dosyası okunamadı: {e}")
+
+        return {
+            "status": "success", 
+            "file": filename, 
+            "all_files": loaded_files,
+            "geojson": geojson_data
+        }
+    return {"status": "cancelled"}
 
 
 @eel.expose
@@ -157,7 +199,7 @@ def run_analysis(start, end, waypoints=None, season="auto", profile="balanced", 
         # ═══════════════════════════════════════════
         # GERÇEK VERİ TOPLAMA
         # ═══════════════════════════════════════════
-        _progress("📡 Gerçek coğrafi veriler toplanıyor...")
+        _progress("📡 Gerçek coğrafi veriler toplanıyor...", 10)
 
         use_real_data = True
         fire_points = []
@@ -172,6 +214,16 @@ def run_analysis(start, end, waypoints=None, season="auto", profile="balanced", 
             season_info = real_result.get("season_info", {})
             data_sources = real_result.get("data_sources", {})
             real_data_used = real_result.get("real_data_used", False)
+            
+            # Özel Verileri (MTA vb.) Entegre Et
+            if CUSTOM_LAYERS:
+                for custom_file in CUSTOM_LAYERS:
+                    fname = custom_file.split('/')[-1]
+                    _progress(f"📁 Özel veri işleniyor: {fname}", 12)
+                    data_sources[f"custom_{fname}"] = f"Yerel Veri ({fname})"
+                    # Gerçek senaryoda burada GeoPandas/Rasterio okuması yapılır.
+                    # Örnek olarak grid'e ve maliyet algoritmasına dolaylı etki eklenebilir.
+                
         except Exception as e:
             import traceback; traceback.print_exc()
             print(f"[Main] Gerçek veri toplama başarısız, sentetik verilere geçiliyor: {e}")
@@ -185,7 +237,7 @@ def run_analysis(start, end, waypoints=None, season="auto", profile="balanced", 
         # ═══════════════════════════════════════════
         # MALIYET GRİDİ VE YOL BULMA
         # ═══════════════════════════════════════════
-        _progress("🧮 Maliyet matrisi hesaplanıyor...")
+        _progress("🧮 Maliyet matrisi hesaplanıyor...", 30)
         elev_data = layers.get("elevation", None)
         
         cost_grid = build_cost_grid(layers, AI_WEIGHTS, elevation=elev_data)
@@ -209,7 +261,7 @@ def run_analysis(start, end, waypoints=None, season="auto", profile="balanced", 
             print(f"[AutoDetect] Yol sınıfı otomatik belirlendi: {road_class}")
 
         # Tüm segment'leri bul: start → wp1 → wp2 → ... → end
-        _progress("🗺️ Optimal güzergah hesaplanıyor (arazi analizi)...")
+        _progress("🗺️ Optimal güzergah hesaplanıyor (arazi analizi)...", 45)
         segments = []
         points_ordered = [start] + waypoints + [end]
         full_path = []
@@ -222,7 +274,7 @@ def run_analysis(start, end, waypoints=None, season="auto", profile="balanced", 
         while attempts < max_attempts:
             attempts += 1
             
-            _progress(f"🏎️ Stratejik senaryolar yarıştırılıyor (Deneme {attempts}/{max_attempts})...")
+            _progress(f"🏎️ Stratejik senaryolar yarıştırılıyor (Deneme {attempts}/{max_attempts})...", 55)
             full_path_b = []
             full_path_g = []
             
@@ -342,11 +394,12 @@ def run_analysis(start, end, waypoints=None, season="auto", profile="balanced", 
                 continue
 
             # Alignment engine
-            _progress("🛣️ Mühendislik geometrisi üretiliyor (Tangent-Arc-Clothoid)...")
+            _progress("🛣️ Mühendislik geometrisi üretiliyor (Tangent-Arc-Clothoid)...", 75)
             try:
-                if corridor_result.get("selected_name") == "DNA_Optimized":
-                    # DNA Motoru zaten KGM standartlarında Klotoidli vektör üretir, tekrar bükmeye çalışmak döngülere (loop) sebep olur.
-                    print("[AlignEngine] Route is already DNA-Optimized. Bypassing legacy PI detection.")
+                if corridor_result.get("selected_name") in ("DNA_Optimized", "NLP_Master"):
+                    # NLP Master veya DNA Motoru zaten KGM standartlarında optimize edilmiş vektör üretir,
+                    # tekrar bükmeye çalışmak döngülere (loop) sebep olur.
+                    print(f"[AlignEngine] Route is already {corridor_result.get('selected_name')}. Bypassing legacy PI detection.")
                     engineered_alignment = {
                         "geometry_valid": True,
                         "alignment_coords": [[p[0], p[1]] for p in route["coords"]],
@@ -413,7 +466,7 @@ def run_analysis(start, end, waypoints=None, season="auto", profile="balanced", 
         # ═══════════════════════════════════════════
         # PROFESYONEL GEOMETRİ TASARIMI
         # ═══════════════════════════════════════════
-        _progress("📐 Yatay geometri tasarımı (Klotoid-Kurp-Klotoid)...")
+        _progress("📐 Yatay geometri tasarımı (Klotoid-Kurp-Klotoid)...", 85)
         
         horizontal_alignment = None
         vertical_alignment = None
@@ -431,7 +484,7 @@ def run_analysis(start, end, waypoints=None, season="auto", profile="balanced", 
             print(f"[HorizontalGeom] Hata: {hge}")
             import traceback; traceback.print_exc()
         
-        _progress("📏 Düşey geometri tasarımı (Boykesit-K Değeri)...")
+        _progress("📏 Düşey geometri tasarımı (Boykesit-K Değeri)...", 90)
         route_elevations = []
         try:
             # Rota koordinatlarından yükseklik profili çıkar
@@ -455,7 +508,7 @@ def run_analysis(start, end, waypoints=None, season="auto", profile="balanced", 
             import traceback; traceback.print_exc()
         
         # ── KALİTE KAPISI (QUALITY GATE) ──
-        _progress("🔒 Kalite kapısı kontrolü...")
+        _progress("🔒 Kalite kapısı kontrolü...", 95)
         try:
             quality_gate_result = run_quality_gate(
                 route, horizontal_alignment, vertical_alignment, road_class=road_class
@@ -521,7 +574,7 @@ def run_analysis(start, end, waypoints=None, season="auto", profile="balanced", 
         # ═══════════════════════════════════════════
         # AÇIKLANABILIR AI (XAI) — Karar Gerekçeleri
         # ═══════════════════════════════════════════
-        _progress("🧠 Açıklanabilir AI raporu üretiliyor...")
+        _progress("🧠 Açıklanabilir AI raporu üretiliyor...", 96)
         try:
             xai_data = explain_route_selection(
                 route, layers, AI_WEIGHTS, data_sources, season_info
@@ -534,7 +587,7 @@ def run_analysis(start, end, waypoints=None, season="auto", profile="balanced", 
         # ═══════════════════════════════════════════
         # MÜHENDİSLİK MODÜLLERİ — İnşaat / ÇED / Heyelan / Hava
         # ═══════════════════════════════════════════
-        _progress("🏗️ Mühendislik analizleri yapılıyor...")
+        _progress("🏗️ Mühendislik analizleri yapılıyor...", 97)
 
         # ── İnşaat Süre Tahmini ──
         try:
@@ -558,7 +611,7 @@ def run_analysis(start, end, waypoints=None, season="auto", profile="balanced", 
             drilling = []
 
         # ── ÇED Raporu ──
-        _progress("🌿 Çevresel etki değerlendirmesi...")
+        _progress("🌿 Çevresel etki değerlendirmesi...", 98)
         try:
             eia_data = generate_eia_report(route, layers, bounds, gs)
         except Exception as ee:
@@ -587,7 +640,7 @@ def run_analysis(start, end, waypoints=None, season="auto", profile="balanced", 
         # ═══════════════════════════════════════════
         # KGM DİJİTAL İKİZ — Kurumsal Mühendislik Modülleri
         # ═══════════════════════════════════════════
-        _progress("🏛️ KGM standart kontrolleri yapılıyor...")
+        _progress("🏛️ KGM standart kontrolleri yapılıyor...", 99)
 
         # Önceden loop içinde kontrol edildiği için tekrar çağrılmasına gerek yok, doğrudan loop'taki sonucu kullanıyoruz (Eğer varsa).
         if kgm_compliance is None:

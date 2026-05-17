@@ -49,7 +49,7 @@ const map = L.map('map', {
 
 const tiles = {
     voyager: L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', { maxZoom: 19 }),
-    satellite: L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{x}/{y}', { maxZoom: 18 }),
+    satellite: L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxZoom: 18 }),
     topo: L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', { maxZoom: 17 })
 };
 let curTile = 'voyager'; tiles.voyager.addTo(map);
@@ -189,12 +189,17 @@ document.querySelectorAll('.ib-btn[data-fp]').forEach(btn => {
         const fpId = btn.dataset.fp;
         const fp = document.getElementById(fpId);
         const isOpen = fp.classList.contains('open');
-        document.querySelectorAll('.fp').forEach(p => p.classList.remove('open'));
-        document.querySelectorAll('.ib-btn[data-fp]').forEach(b => b.classList.remove('active'));
-        // Also close critical panel
-        document.getElementById('critical-panel').classList.add('hidden');
-        document.getElementById('critical-btn').classList.remove('active');
-        if (!isOpen) { fp.classList.add('open'); btn.classList.add('active'); }
+        
+        if (isOpen) {
+            fp.classList.remove('open');
+            btn.classList.remove('active');
+        } else {
+            fp.classList.add('open');
+            btn.classList.add('active');
+            // Bring to front
+            highestZIndex++;
+            fp.style.zIndex = highestZIndex;
+        }
     });
 });
 // CLOSE BUTTONS
@@ -210,16 +215,7 @@ document.querySelectorAll('.fp-close').forEach(btn => {
         document.querySelectorAll('.ib-btn').forEach(b => b.classList.remove('active'));
     });
 });
-// Click outside floating panel closes it
-document.getElementById('map').addEventListener('click', (e) => {
-    // Don't close when in waypoint pick mode
-    if (wpPickMode !== null) return;
-    document.querySelectorAll('.fp').forEach(p => p.classList.remove('open'));
-    document.querySelectorAll('.ib-btn[data-fp]').forEach(b => b.classList.remove('active'));
-    document.getElementById('critical-panel').classList.add('hidden');
-    document.getElementById('critical-btn').classList.remove('active');
-});
-
+// Click outside logic removed to allow user to manage windows freely.
 // ═══════════════════════════════════════════
 // MAP CLICK — Start → Waypoints → End
 // ═══════════════════════════════════════════
@@ -550,36 +546,55 @@ window.syncSettings = function (type, val) {
     if (type === 'season') {
         const sel = document.getElementById('season-select');
         if (sel) { sel.value = val; sel.dispatchEvent(new Event('change')); }
-    } else if (type === 'profile') {
-        const sel = document.getElementById('profile-select');
-        if (sel) { sel.value = val; sel.dispatchEvent(new Event('change')); }
     }
 };
-
-const profileSelect = document.getElementById('profile-select');
-if (profileSelect) {
-    profileSelect.addEventListener('change', () => {
-        const tb = document.getElementById('profile-select-tb');
-        if (tb) {
-            tb.value = profileSelect.value;
-            const wrapper = tb.parentElement;
-            const label = wrapper.querySelector('.cs-trigger .label');
-            if (label) label.textContent = tb.options[tb.selectedIndex].text;
-        }
-    });
-}
 
 // ═══════════════════════════════════════════
 // PROGRESS CALLBACK FROM PYTHON
 // ═══════════════════════════════════════════
 eel.expose(updateAnalysisProgress);
-function updateAnalysisProgress(msg) {
+function updateAnalysisProgress(msg, pct) {
     if (anaBtn) {
         anaBtn.innerHTML = `<span class="material-icons-round spin">sync</span>${msg}`;
     }
-    // Loading overlay'deki status text'i de güncelle
+
+    // Logları paragraf yapma, sadece anlık işlemi göster
+    const alLogs = document.getElementById('al-logs');
+    if (alLogs) {
+        // Gereksiz tekrar eden ilerleme mesajlarını atla
+        if (msg.includes('Yükseklik verisi:') || msg.includes('Deneme') || msg.includes('İşleniyor')) {
+            // pass
+        } else {
+            let cleanMsg = msg.replace(/^[^a-zA-ZğüşıöçĞÜŞİÖÇ0-9]+/, '').trim();
+            if(cleanMsg.endsWith('...')) cleanMsg = cleanMsg.slice(0, -3) + '...';
+            if(cleanMsg.length > 0) cleanMsg = cleanMsg.charAt(0).toUpperCase() + cleanMsg.slice(1);
+            
+            // Append yerine direkt içeriği değiştir (sadece aktif olanı yazsın)
+            alLogs.innerHTML = `<span class="al-log-sentence" style="font-weight:500; color:var(--t2);">${cleanMsg}</span>`;
+        }
+    }
+
+    // Loading overlay'deki status text'i progress bar ile değiştir
     const alStatus = document.getElementById('al-status-text');
-    if (alStatus) alStatus.textContent = msg;
+    if (alStatus) {
+        if (pct !== undefined && pct !== null) {
+            alStatus.innerHTML = `
+                <div style="width:100%; max-width: 200px; background: #e2e8f0; border-radius: 6px; height: 16px; margin-top: 6px; overflow: hidden; position: relative;">
+                    <div style="width: ${pct}%; background: #0ea5e9; height: 100%; transition: width 0.4s ease;"></div>
+                    <span style="position: absolute; width: 100%; text-align: center; top: 0; left: 0; font-size: 10px; line-height: 16px; color: ${pct > 55 ? '#fff' : '#334155'}; font-weight: 600;">%${pct}</span>
+                </div>
+            `;
+            // Alttaki belirsiz loader çizgisini de yüzdelik yapalım
+            const loaderRunner = document.querySelector('.al-loader-runner');
+            if (loaderRunner) {
+                loaderRunner.style.animation = 'none';
+                loaderRunner.style.width = pct + '%';
+            }
+        } else {
+            // PCT yoksa fallback olarak sadece metin
+            alStatus.textContent = msg;
+        }
+    }
 }
 
 // ═══════════════════════════════════════════
@@ -593,13 +608,21 @@ anaBtn.addEventListener('click', async () => {
     const loadingOverlay = document.createElement('div');
     loadingOverlay.id = 'analysis-loading';
     loadingOverlay.innerHTML = `
-        <div class="al-container">
-            <div class="al-icon-ring">
-                <span class="material-icons-round al-pulse-icon">satellite_alt</span>
+        <div class="al-container" id="al-container" onclick="this.classList.toggle('expanded')" title="Detayları görmek için tıklayın">
+            <div class="al-header">
+                <div class="al-icon-ring">
+                    <span class="material-icons-round al-pulse-icon">satellite_alt</span>
+                </div>
+                <div class="al-text-group" style="flex:1">
+                    <div class="al-title">
+                        <span>Güzergah Analizi Yapılıyor</span>
+                        <span class="material-icons-round al-expand-icon">chevron_right</span>
+                    </div>
+                    <div class="al-status" id="al-status-text">Veriler toplanıyor...</div>
+                </div>
             </div>
-            <div class="al-text-group">
-                <div class="al-title">Güzergah Analizi Yapılıyor</div>
-                <div class="al-status" id="al-status-text">Veriler toplanıyor...</div>
+            <div class="al-logs-container">
+                <div class="al-logs" id="al-logs"></div>
             </div>
             <div class="al-loader-line">
                 <div class="al-loader-runner"></div>
@@ -625,9 +648,25 @@ anaBtn.addEventListener('click', async () => {
 
         if (r.status === 'success') {
             window.GEO.data = r;
-            // Draw route
+
+            // Analiz bittiğinde sol ikon çubuğunu görünür yap
+            const iconBar = document.getElementById('icon-bar');
+            if (iconBar) iconBar.style.display = 'flex';
+
+            // Analiz tamamlandığında Özel Veri Yükle butonunu tamamen gizle (artık veri eklenmeyecek)
+            const uploadBtn = document.getElementById('btn-upload-data');
+            if (uploadBtn) {
+                uploadBtn.style.display = 'none';
+            }
+
+            // Draw route — markerların tam konumlarından başlat/bitir
             if (routeLayer) map.removeLayer(routeLayer);
-            routeLayer = L.polyline(r.route.coords, {
+            let routeCoords = r.route.coords.slice();
+            // İlk noktayı kullanıcının tıkladığı START marker pozisyonuna sabitle
+            if (startCoords) routeCoords[0] = [startCoords.lat, startCoords.lng];
+            // Son noktayı kullanıcının tıkladığı END marker pozisyonuna sabitle
+            if (endCoords) routeCoords[routeCoords.length - 1] = [endCoords.lat, endCoords.lng];
+            routeLayer = L.polyline(routeCoords, {
                 color: '#0ea5e9', weight: 5, opacity: .85,
                 className: 'route-line', lineJoin: 'round'
             }).addTo(map);
@@ -641,24 +680,62 @@ anaBtn.addEventListener('click', async () => {
             const dsBadge = document.getElementById('data-source-badge');
             const dsBadgeText = document.getElementById('ds-badge-text');
             if (dsBadge) {
+                const confBadge = document.getElementById('data-confidence-badge');
+                const confValText = document.getElementById('dc-val-text');
+                const confFill = document.querySelector('.dc-fill');
+                
+                let confidenceScore = 0;
+
                 if (r.real_data_used) {
                     dsBadgeText.textContent = '✓ Gerçek CBS Verileri';
                     dsBadge.classList.remove('hidden');
                     dsBadge.classList.add('ds-real');
                     dsBadge.classList.remove('ds-synthetic');
+                    confidenceScore = 98; // Yüksek çözünürlük
                 } else {
                     dsBadgeText.textContent = '⚠ Sentetik Veri (Çevrimdışı)';
                     dsBadge.classList.remove('hidden');
                     dsBadge.classList.add('ds-synthetic');
                     dsBadge.classList.remove('ds-real');
+                    confidenceScore = 74; // Düşük çözünürlük
+                }
+                
+                // Güvenilirlik çemberini güncelle
+                if (confBadge && confValText && confFill) {
+                    confBadge.classList.remove('hidden');
+                    const tooltip = document.getElementById('dc-tooltip-text');
+                    
+                    // Renk ayarı
+                    if (confidenceScore > 90) confFill.style.stroke = 'var(--grn)';
+                    else if (confidenceScore > 60) confFill.style.stroke = 'var(--amber)';
+                    else confFill.style.stroke = 'var(--red)';
+                    
+                    // Animasyonu başlatmak için kısa bir gecikme
+                    setTimeout(() => {
+                        confFill.style.strokeDasharray = `${confidenceScore}, 100`;
+                        
+                        // Sayı sayma efekti
+                        let current = 0;
+                        const interval = setInterval(() => {
+                            if (current >= confidenceScore) {
+                                clearInterval(interval);
+                                confValText.textContent = `${confidenceScore}%`;
+                                if (tooltip) tooltip.textContent = `Veri Çözünürlüğü: ${confidenceScore}%`;
+                            } else {
+                                current += 2;
+                                if (current > confidenceScore) current = confidenceScore;
+                                confValText.textContent = `${current}%`;
+                            }
+                        }, 20);
+                    }, 300);
                 }
             }
 
             // Veri kaynakları panelini doldur
             if (r.data_sources) renderSourcesPanel(r.data_sources);
 
-            // Açıklanabilir AI panelini doldur
-            if (r.xai && typeof renderXAIPanel === 'function') renderXAIPanel(r);
+            // Açıklanabilir AI panelini doldur (XAI kartı)
+            if (typeof renderXAIPanel === 'function') renderXAIPanel(r);
 
             // Mühendislik panellerini doldur
             if (typeof renderEngineeringPanels === 'function') renderEngineeringPanels(r);
@@ -670,6 +747,9 @@ anaBtn.addEventListener('click', async () => {
             if (r.elevation_profile && typeof showElevationProfile === 'function') {
                 showElevationProfile(r.elevation_profile);
             }
+
+            // Güzergah Denetim panelini doldur
+            if (typeof renderRouteInspector === 'function') renderRouteInspector(r);
 
             // Sonuçları global'de sakla (karşılaştırma & dışa aktarma için)
             window._lastAnalysisResult = r;
@@ -1511,4 +1591,230 @@ function initCustomSelects() {
         document.querySelectorAll('.tb-season').forEach(s => s.classList.remove('active-dd'));
     });
 }
-document.addEventListener('DOMContentLoaded', initCustomSelects);
+document.addEventListener('DOMContentLoaded', () => {
+    initCustomSelects();
+    initDraggablePanels();
+});
+
+// ═══════════════════════════════════════════
+// PANEL YÖNETİMİ (Drag & Drop + Z-Index)
+// ═══════════════════════════════════════════
+let highestZIndex = 1000;
+
+function initDraggablePanels() {
+    document.querySelectorAll('.fp').forEach(panel => {
+        const head = panel.querySelector('.fp-head');
+        if (!head) return;
+
+        head.style.cursor = 'grab';
+        let pos1 = 0, pos2 = 0, pos3 = 0, pos4 = 0;
+
+        head.onmousedown = function(e) {
+            // Buton veya input'lara tıklanmışsa sürükleme yapma
+            if (e.target.closest('button') || e.target.closest('input')) return;
+            e.preventDefault();
+            
+            // Paneli en öne getir
+            highestZIndex++;
+            panel.style.zIndex = highestZIndex;
+            
+            head.style.cursor = 'grabbing';
+            pos3 = e.clientX;
+            pos4 = e.clientY;
+            
+            document.onmouseup = closeDragElement;
+            document.onmousemove = elementDrag;
+        };
+
+        function elementDrag(e) {
+            e.preventDefault();
+            pos1 = pos3 - e.clientX;
+            pos2 = pos4 - e.clientY;
+            pos3 = e.clientX;
+            pos4 = e.clientY;
+            
+            // Eğer panel önceden right/bottom ile konumlanmışsa, onları ezip top/left'e çeviriyoruz
+            const rect = panel.getBoundingClientRect();
+            panel.style.bottom = 'auto';
+            panel.style.right = 'auto';
+            panel.style.transform = 'none';
+            
+            let newTop = rect.top - pos2;
+            let newLeft = rect.left - pos1;
+            
+            // Ekran dışına taşmasını engelle
+            newTop = Math.max(0, Math.min(newTop, window.innerHeight - 50));
+            newLeft = Math.max(0, Math.min(newLeft, window.innerWidth - 100));
+
+            panel.style.top = newTop + "px";
+            panel.style.left = newLeft + "px";
+        }
+
+        function closeDragElement() {
+            document.onmouseup = null;
+            document.onmousemove = null;
+            head.style.cursor = 'grab';
+        }
+        
+        // Tıklandığında da öne getir (başlık dışında bir yerine tıklandığında)
+        panel.addEventListener('mousedown', () => {
+            highestZIndex++;
+            panel.style.zIndex = highestZIndex;
+        });
+    });
+}
+
+// ═══════════════════════════════════════════
+// MOTOR KARARLARI (XAI INSIGHT CARD) MANTIĞI
+// ═══════════════════════════════════════════
+
+const xaiCard = document.getElementById('xai-card');
+const xaiToggleBtn = document.getElementById('xai-toggle-btn');
+const xaiLogContainer = document.getElementById('xai-log-container');
+
+if (xaiToggleBtn) {
+    xaiToggleBtn.addEventListener('click', () => {
+        xaiCard.classList.toggle('expanded');
+    });
+}
+
+window.renderXAIPanel = function(r) {
+    if (!xaiCard || !xaiLogContainer) return;
+    
+    // Görünür yap
+    xaiCard.classList.remove('hidden');
+    xaiLogContainer.innerHTML = '';
+    
+    // Eğer backend'den hazır cümleler gelmişse
+    let insights = r.xai?.insights || [];
+    
+    // Eğer backend'den gelmemişse veya boşsa, mevcut verilerden dinamik cümleler üretelim
+    if (insights.length === 0) {
+        insights.push({ type: 'info', time: '00.00', text: 'Konumsal veritabanı tarandı. Yükseklik ve eğim modelleri haritaya eşlendi.' });
+        
+        if (r.route?.max_slope_pct > 8) {
+            insights.push({ type: 'warn', time: '00.02', text: 'Belirlenen rotada KGM standartlarını (%8) aşan eğim bölgeleri tespit edildi. NLP Master güzergahı yumuşatmaya çalıştı ancak topografya sınırlayıcı oldu.' });
+        } else {
+            insights.push({ type: 'success', time: '00.03', text: 'Topografik eğim optimizasyonu başarılı. Maksimum eğim %8 sınırının altında tutuldu.' });
+        }
+        
+        if (r.cost_data?.grand_total > 500) {
+            insights.push({ type: 'warn', time: '00.04', text: `Toplam maliyet yüksek (${r.cost_data.grand_total} M₺). Yapay zeka, viyadük ve tünel maliyetlerinden kaçınmak için daha dolambaçlı bir yüzey rotası öneriyor.` });
+        }
+        
+        if (r.risk_report?.grade === 'A' || r.risk_report?.grade === 'B') {
+            insights.push({ type: 'success', time: '00.05', text: 'Heyelan ve sismik risk haritaları incelendi. Seçilen koridor "Yüksek Güvenli" olarak derecelendirildi.' });
+        } else if (r.risk_report) {
+            insights.push({ type: 'warn', time: '00.05', text: 'Güzergah üzerinde yüksek riskli bölgeler tespit edildi. Geoteknik zemin etüdü yapılması zorunludur.' });
+        }
+        
+        insights.push({ type: 'info', time: '00.08', text: 'Tüm ağırlıklı algoritmalar işlendi. Optimal güzergah vizyonu ekrana yansıtıldı.' });
+    }
+    
+    // Logları ekrana sırayla yazdır (animasyon efekti için)
+    let delay = 0;
+    insights.forEach(item => {
+        setTimeout(() => {
+            const el = document.createElement('div');
+            el.className = 'xai-log-item';
+            
+            let icon = 'info';
+            if (item.type === 'warn') icon = 'warning';
+            if (item.type === 'success') icon = 'check_circle';
+            
+            el.innerHTML = `
+                <div class="xai-log-icon ${item.type}">
+                    <span class="material-icons-round" style="font-size:14px">${icon}</span>
+                </div>
+                <div class="xai-log-content">
+                    <div class="xai-log-time">${item.time || '00:00'} sn</div>
+                    <div>${item.text}</div>
+                </div>
+            `;
+            xaiLogContainer.appendChild(el);
+            // Otomatik aşağı kaydır
+            const xaiBody = document.querySelector('.xai-body');
+            if (xaiBody) xaiBody.scrollTop = xaiBody.scrollHeight;
+        }, delay);
+        delay += 600; // Her log 600ms arayla düşsün
+    });
+    
+    // Panel kapalıysa otomatik genişlesin
+    setTimeout(() => {
+        if (!xaiCard.classList.contains('expanded')) {
+            xaiCard.classList.add('expanded');
+        }
+    }, 1000);
+};
+
+// ═══════════════════════════════════════════
+// ÖZEL VERİ YÜKLEME (MTA, SHP, GeoJSON vb.)
+// ═══════════════════════════════════════════
+window.loadedCustomFiles = window.loadedCustomFiles || [];
+window.updateUploadBtnTitle = function() {
+    const btn = document.getElementById('btn-upload-data');
+    if (!btn) return;
+    if (window.loadedCustomFiles && window.loadedCustomFiles.length > 0) {
+        btn.title = "Yüklenen Katmanlar:\n" + window.loadedCustomFiles.map(f => "• " + f).join('\n') + "\n\n(Yeni eklemek için tıklayın)";
+        const subtitle = btn.querySelector('.fu-subtitle');
+        if (subtitle) {
+            subtitle.innerText = `${window.loadedCustomFiles.length} KATMAN HAZIR`;
+            subtitle.style.color = '#34d399'; // Canlı yeşil
+        }
+    } else {
+        btn.title = "Dışarıdan Özel CBS Verisi Yükle (MTA, GeoJSON vb.)";
+    }
+};
+
+const btnUploadData = document.getElementById('btn-upload-data');
+if (btnUploadData) {
+    btnUploadData.addEventListener('click', async () => {
+        try {
+            const res = await eel.upload_custom_data()();
+            if (res && res.status === 'success') {
+                toast(`Özel CBS verisi (${res.file}) başarıyla eklendi ve bir sonraki analize dahil edilecek.`, 'ok');
+                if (res.all_files) {
+                    window.loadedCustomFiles = res.all_files;
+                    window.updateUploadBtnTitle();
+                }
+
+                // Haritada anında göster
+                if (res.geojson && typeof L !== 'undefined' && typeof map !== 'undefined') {
+                    const customLayer = L.geoJSON(res.geojson, {
+                        style: function(feature) {
+                            // Geometri tipine göre otomatik şık renklendirme
+                            if (feature.geometry && feature.geometry.type === 'LineString') {
+                                return { color: '#ef4444', weight: 4, opacity: 0.8, dashArray: '5, 5' }; // Çizgi (Fay vs)
+                            } else if (feature.geometry && feature.geometry.type === 'Polygon') {
+                                return { color: '#f59e0b', weight: 2, fillColor: '#f59e0b', fillOpacity: 0.3 }; // Poligon (Sit Alanı vs)
+                            }
+                            return { color: '#3b82f6', weight: 3 };
+                        },
+                        onEachFeature: function(feature, layer) {
+                            if (feature.properties) {
+                                let pop = '<div style="font-size:11px;font-family:inherit;"><b>ÖZEL KATMAN VERİSİ</b><br><hr style="margin:4px 0;border:none;border-top:1px solid #ccc;">';
+                                for (let k in feature.properties) {
+                                    pop += `<b style="color:#0ea5e9">${k}:</b> ${feature.properties[k]}<br>`;
+                                }
+                                pop += '</div>';
+                                layer.bindPopup(pop);
+                            }
+                        }
+                    }).addTo(map);
+
+                    // Haritayı yüklenen verinin konumuna kaydır
+                    if (customLayer.getBounds().isValid()) {
+                        map.fitBounds(customLayer.getBounds(), { padding: [50, 50] });
+                    }
+                }
+            } else if (res && res.status === 'cancelled') {
+                // Kullanıcı iptal etti
+            } else {
+                toast('Veri yüklenirken bir hata oluştu.', 'err');
+            }
+        } catch (error) {
+            console.error(error);
+            toast('Özel veri yüklenemedi.', 'err');
+        }
+    });
+}

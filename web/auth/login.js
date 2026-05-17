@@ -1,7 +1,7 @@
 /**
- * GeoPath PRO — Login Screen Logic
- * ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
- * Handles authentication flow with eel backend.
+ * GeoPath PRO — Login Screen Logic (v2)
+ * ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+ * Apple/Tesla standard — Clean, Frictionless
  */
 
 (function () {
@@ -16,12 +16,11 @@
     const passToggle = document.getElementById('pass-toggle');
     const rememberMe = document.getElementById('remember-me');
 
-    // ── PASSWORD VISIBILITY TOGGLE ──
+    // ── PASSWORD VISIBILITY TOGGLE (Text-based: Göster / Gizle) ──
     passToggle.addEventListener('click', () => {
         const isPassword = passwordInput.type === 'password';
         passwordInput.type = isPassword ? 'text' : 'password';
-        passToggle.querySelector('.material-icons-round').textContent =
-            isPassword ? 'visibility' : 'visibility_off';
+        passToggle.textContent = isPassword ? 'Gizle' : 'Göster';
     });
 
     // ── LOAD REMEMBERED USERNAME ──
@@ -92,16 +91,16 @@
     function showError(msg) {
         errorText.textContent = msg;
         errorBox.classList.remove('hidden');
-        // Shake inputs
-        document.getElementById('ig-user').style.animation = 'none';
-        document.getElementById('ig-pass').style.animation = 'none';
+        // Subtle shake on inputs
+        usernameInput.style.animation = 'none';
+        passwordInput.style.animation = 'none';
         requestAnimationFrame(() => {
-            document.getElementById('ig-user').style.animation = '';
-            document.getElementById('ig-pass').style.animation = '';
+            usernameInput.style.animation = '';
+            passwordInput.style.animation = '';
         });
     }
 
-    // ── ENTER KEY ON INPUTS ──
+    // ── ENTER KEY ON USERNAME → FOCUS PASSWORD ──
     usernameInput.addEventListener('keydown', (e) => {
         if (e.key === 'Enter') {
             e.preventDefault();

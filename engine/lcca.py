@@ -297,6 +297,10 @@ def calculate_cell_lcca(grade, is_on_road, is_diagonal, risk_score, cell_size_m,
     pv_factor_20y = 9.818  # 20 yıl, %8 reel iskonto
     opex_npv = annual_voc_m * pv_factor_20y
     
+    # Mevcut yol üzerindeysek OPEX'i de azalt (algoritmanın yolu takip etmesi için güçlü teşvik)
+    if is_on_road and strategy_mode != "greenfield":
+        opex_npv *= 0.25  # İnce ayar: Yol takip etme teşviki makul seviyeye çekildi.
+    
     # ══ CAPEX: KGM 2026 Birim Fiyat Cetveli ══
     if is_on_road and strategy_mode != "greenfield":
         # ── MEVCUT KORİDOR (Rehabilitasyon) ──
@@ -310,7 +314,7 @@ def calculate_cell_lcca(grade, is_on_road, is_diagonal, risk_score, cell_size_m,
     else:
         # ── YENİ GÜZERGAH İNŞAATI ──
         # KGM Poz 04.xxx: Çift şeritli yol baz birim fiyat
-        base_capex = 40.7 * cell_km
+        base_capex = 120.0 * cell_km  # İnce ayar: Aşırı uçuk ceza yerine mantıklı bir "yeni yol külfeti" eklendi.
         
         # KGM Poz 15.xxx: Eğime bağlı yarma/dolgu ek maliyeti
         grade_capex = 0.0
@@ -323,10 +327,13 @@ def calculate_cell_lcca(grade, is_on_road, is_diagonal, risk_score, cell_size_m,
             # KGM Poz 15.xxx: Ek kübaj birim fiyatı ~18 M₺/km
             grade_capex = 18.0 * cell_km
 
-        # KGM Poz 21.xxx: Su geçişi → Köprü/Viyadük
+        # KGM Poz 21.xxx: Su geçişi → Köprü/Viyadük / Deniz Geçişi Engeli
         hydro_capex = 0.0
-        if hydro_score > 0.4:
-            # Köprü/Viyadük birim fiyatı ~400 M₺/km (KGM 2026)
+        if hydro_score > 0.8:
+            # Deniz, göl veya devasa su kütlesi geçişi — imkansız/aşırı maliyetli
+            hydro_capex = 50000.0 * cell_km  # 50 Milyar TL/km (Geçişi tamamen bloke etmek için)
+        elif hydro_score > 0.4:
+            # Nehir/Dere geçişi → Köprü/Viyadük birim fiyatı ~400 M₺/km (KGM 2026)
             hydro_capex = (400.0 - 40.7) * cell_km * hydro_score
             
         capex_npv = base_capex + grade_capex + hydro_capex

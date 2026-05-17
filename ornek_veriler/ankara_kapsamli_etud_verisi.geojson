@@ -1,0 +1,116 @@
+{
+  "type": "FeatureCollection",
+  "name": "Ankara_Bolge_Etud_Analiz_Katmani",
+  "crs": { "type": "name", "properties": { "name": "urn:ogc:def:crs:OGC:1.3:CRS84" } },
+  "features": [
+    {
+      "type": "Feature",
+      "properties": {
+        "KATMAN_TIPI": "Doğal Sit Alanı",
+        "ALAN_ADI": "Mogan - Eymir Gölleri Ekosistem Koruma Bölgesi",
+        "KORUMA_STATUSU": "1. Derece ve 2. Derece Karma Sit",
+        "KURUM": "Çevre ve Şehircilik Bakanlığı",
+        "RISK_SKORU": "ÇOK YÜKSEK (İnşaat İzni Yok)",
+        "ETKI_YARI_CAPI_KM": 2.5,
+        "FLORA_FAUNA": "Endemik Ankara Çiğdemi, Dikkkuyruk Kuşu",
+        "ACIKLAMA": "Bölgede nesli tükenmekte olan kuş türleri ve endemik bitki florası bulunmaktadır. Yol geçişi kesinlikle yüzeyden yapılamaz, zorunlu hallerde tünel veya viyadük projelendirmesi şarttır."
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [32.78, 39.75],
+            [32.82, 39.76],
+            [32.83, 39.80],
+            [32.80, 39.82],
+            [32.77, 39.79],
+            [32.78, 39.75]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "KATMAN_TIPI": "Askeri Güvenlik Bölgesi",
+        "ALAN_ADI": "Mamak Garnizon Komutanlığı Taktik Eğitim Alanı",
+        "KORUMA_STATUSU": "Askeri Yasak Bölge (Girilmez)",
+        "KURUM": "Milli Savunma Bakanlığı",
+        "GIZLILIK_DERECESI": "Gizli",
+        "MALIYET_ETKISI": "Bypass Zorunlu (+140 M₺ Sapma Maliyeti)",
+        "ACIKLAMA": "Hava savunma sistemleri bataryalarının ve atış eğitimlerinin yapıldığı yerleşim alanıdır. Sivil altyapı projeleri için hava koridoru oluşturulması bile yasaktır."
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [32.92, 39.90],
+            [32.98, 39.91],
+            [32.97, 39.94],
+            [32.91, 39.93],
+            [32.92, 39.90]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "KATMAN_TIPI": "Aktif Fay Hattı",
+        "ALAN_ADI": "Tuzgölü Fay Zonu - Kuzey Dağılım Segmenti",
+        "KORUMA_STATUSU": "Diri Fay (Holosen)",
+        "KURUM": "MTA - Maden Tetkik ve Arama Genel Müd.",
+        "DEPREM_POTANSIYELI": "Mw 6.8 - 7.1",
+        "KAYMA_HIZI_MM_YIL": 2.4,
+        "ZEMIN_SINIFI": "ZD - ZE (Yüksek Sıvılaşma Riski)",
+        "ACIKLAMA": "Yol güzergahı bu hattı kesecekse kesinlikle çelik donatılı sismik izolatörlü köprü ayakları kullanılmalı ve LCCA algoritmasına ekstra deprem risk maliyeti eklenmelidir."
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [32.85, 39.65],
+          [32.88, 39.72],
+          [32.95, 39.85],
+          [33.05, 39.98]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "KATMAN_TIPI": "Altyapı (Enerji)",
+        "ALAN_ADI": "TEİAŞ 380 kV Ana İletim Hattı",
+        "KORUMA_STATUSU": "Kritik Enerji Koridoru",
+        "KURUM": "Enerji ve Tabii Kaynaklar Bakanlığı",
+        "GERILIM": "380.000 Volt",
+        "DIREK_TIPI": "Kafes Direk (Tip 4)",
+        "ACIKLAMA": "Yol kotu ile yüksek gerilim enerji nakil hatları arasında minimum 14 metre sehim (sarkma) gabari mesafesi bırakılmak zorundadır."
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [32.60, 39.85],
+          [32.70, 39.88],
+          [32.85, 39.95],
+          [33.00, 40.05]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "KATMAN_TIPI": "Stratejik Tesis",
+        "ALAN_ADI": "BOTAŞ Doğalgaz Ana Dağıtım ve Basınç Düşürme İstasyonu",
+        "KORUMA_STATUSU": "1. Derece Stratejik Nokta",
+        "KURUM": "BOTAŞ",
+        "KAPASITE": "2.4 Milyar m3 / Yıl",
+        "PATLAMA_RISK_CAPI_M": 500,
+        "ACIKLAMA": "İstasyonun tam 500 metre yarıçapındaki çevresinde hiçbir ağır iş makinesi kazı çalışması veya dinamitli yarma/patlatma (Blasting) işlemi yapılamaz."
+      },
+      "geometry": {
+        "type": "Point",
+        "coordinates": [32.72, 39.85]
+      }
+    }
+  ]
+}

@@ -96,30 +96,7 @@
 
         <div class="tb-sep"></div>
 
-        <!-- MEVSİM SEÇİCİ -->
-        <div class="tb-season" id="season-selector">
-            <span class="material-icons-round season-icon">wb_sunny</span>
-            <select id="season-select-tb" class="styled-select" title="Mevsim Seçimi"
-                onchange="syncSettings('season', this.value)">
-                <option value="auto" data-i18n="season_auto" selected>Otomatik</option>
-                <option value="spring" data-i18n="season_spring">İlkbahar</option>
-                <option value="summer" data-i18n="season_summer">Yaz</option>
-                <option value="autumn" data-i18n="season_autumn">Sonbahar</option>
-                <option value="winter" data-i18n="season_winter">Kış</option>
-            </select>
-        </div>
-
-        <!-- PROFİL SEÇİCİ -->
-        <div class="tb-season" id="profile-selector">
-            <span class="material-icons-round season-icon" style="color:var(--pri)">tune</span>
-            <select id="profile-select-tb" class="styled-select" title="Rota Profili"
-                onchange="syncSettings('profile', this.value)">
-                <option value="balanced" data-i18n="profile_balanced" selected>Dengeli</option>
-                <option value="economic" data-i18n="profile_economic">Ekonomik</option>
-                <option value="safest" data-i18n="profile_safest">En Güvenli</option>
-                <option value="shortest" data-i18n="profile_shortest">En Kısa</option>
-            </select>
-        </div>
+        <!-- MEVSİM VE PROFİL SEÇİCİLERİ KALDIRILDI (Ayarlar menüsüne taşındı / İptal edildi) -->
 
         <!-- ŞERİT SAYISI (GİZLENDİ - Bölgesel seçime geçildi) -->
         <div class="tb-season hidden" id="lanes-selector" title="Şerit Sayısı">
@@ -142,7 +119,7 @@
         <div class="tb-spacer"></div>
 
         <!-- HAVA DURUMU WİDGET -->
-        <div id="weather-widget" class="tb-weather" title="Bölge Hava Durumu">
+        <div id="weather-widget" class="tb-weather" title="Bölge Hava Durumu" style="cursor:pointer" onclick="document.getElementById('btn-winter')?.click()">
             <span class="material-icons-round" style="font-size:14px;color:var(--t3)">cloud</span>
         </div>
 
@@ -175,34 +152,6 @@
                     </select>
                 </div>
 
-                <!-- Rota Profili -->
-                <div class="settings-item settings-select-item">
-                    <span class="material-icons-round" style="color:var(--pri)">tune</span>
-                    <div class="settings-item-info">
-                        <span class="settings-item-label">Rota Profili</span>
-                    </div>
-                    <select id="profile-select" class="settings-select">
-                        <option value="balanced" selected>Dengeli</option>
-                        <option value="economic">Ekonomik</option>
-                        <option value="safest">En Güvenli</option>
-                        <option value="shortest">En Kısa</option>
-                    </select>
-                </div>
-
-                <!-- Yol Sınıfı -->
-                <div class="settings-item settings-select-item">
-                    <span class="material-icons-round" style="color:var(--cyan)">add_road</span>
-                    <div class="settings-item-info">
-                        <span class="settings-item-label">Yol Sınıfı</span>
-                    </div>
-                    <select id="road-class-select" class="settings-select">
-                        <option value="auto" selected>Otomatik</option>
-                        <option value="otoyol">Otoyol</option>
-                        <option value="devlet_yolu_1">Dev. Yolu 1</option>
-                        <option value="devlet_yolu_2">Dev. Yolu 2</option>
-                        <option value="il_yolu">İl Yolu</option>
-                    </select>
-                </div>
 
                 <div class="settings-divider"></div>
                 <div class="settings-panel-title" style="margin-top:4px">Görünüm</div>
@@ -302,8 +251,19 @@
         </div>
     </div>
 
+    <!-- ÖZEL VERİ YÜKLEME BUTONU (Premium Glassmorphism Widget) -->
+    <button id="btn-upload-data" class="floating-upload-btn" title="Dışarıdan Özel CBS Verisi Yükle (MTA, GeoJSON vb.)">
+        <div class="fu-icon-wrapper">
+            <span class="material-icons-round">cloud_upload</span>
+        </div>
+        <div class="fu-text">
+            <span class="fu-title">Özel Veri Yükle</span>
+            <span class="fu-subtitle">MTA, ŞBP, GeoJSON</span>
+        </div>
+    </button>
+
     <!-- SOL İKON ÇUBUĞU (Genişleyen) -->
-    <nav id="icon-bar">
+    <nav id="icon-bar" style="display: none;">
         <button class="ib-btn" data-fp="fp-report" title="Risk Analizi">
             <span class="material-icons-round">assessment</span>
             <span class="ib-txt" data-i18n="risk_panel">Risk Analizi</span>
@@ -321,6 +281,10 @@
         <button class="ib-btn" id="critical-btn" title="Kritik Noktalar">
             <span class="material-icons-round">report_problem</span>
             <span class="ib-txt" data-i18n="critical_panel">Kritik Noktalar</span>
+        </button>
+        <button class="ib-btn" id="btn-inspector" data-fp="fp-inspector" title="Güzergah Denetim">
+            <span class="material-icons-round">fact_check</span>
+            <span class="ib-txt">Güzergah Denetim</span>
         </button>
 
         <div class="ib-sep"></div>
@@ -573,6 +537,19 @@
         </div>
     </div>
 
+    <!-- GÜZERGAH DENETİM PANELİ (Route Inspector) -->
+    <div class="fp" id="fp-inspector" style="width:420px;max-height:80vh">
+        <div class="fp-head" style="border-bottom:2px solid #f59e0b">
+            <h3><span class="material-icons-round" style="color:#f59e0b">fact_check</span>Güzergah Denetim Raporu</h3>
+            <div class="fp-actions"><button class="fp-close" data-close="fp-inspector"><span class="material-icons-round">close</span></button></div>
+        </div>
+        <div class="fp-body" id="inspector-body" style="max-height:calc(80vh - 48px);overflow-y:auto">
+            <div class="fp-empty"><span class="material-icons-round">fact_check</span>
+                <p>Analiz sonrası detaylı denetim raporu burada görünecek</p>
+            </div>
+        </div>
+    </div>
+
     <!-- HARİTA -->
     <div id="map"></div>
 
@@ -689,6 +666,36 @@
         <span id="ds-badge-text">Gerçek CBS Verileri</span>
     </div>
 
+    <!-- VERİ ÇÖZÜNÜRLÜĞÜ/GÜVENİLİRLİĞİ ROZETİ (Dairesel) -->
+    <div id="data-confidence-badge" class="dc-badge hidden">
+        <div class="dc-circle">
+            <svg viewBox="0 0 36 36" class="dc-svg">
+                <path class="dc-bg" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" />
+                <path class="dc-fill" stroke-dasharray="0, 100" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" />
+            </svg>
+            <div class="dc-val" id="dc-val-text">0%</div>
+        </div>
+        <div class="dc-text" id="dc-tooltip-text">Veri Çözünürlüğü: 0%</div>
+    </div>
+
+    <!-- MOTOR KARARLARI / XAI KARTI (Yatay Genişleyen) -->
+    <div id="xai-card" class="xai-card hidden">
+        <div class="xai-header" id="xai-toggle-btn">
+            <div class="xai-icon">
+                <span class="material-icons-round">psychology_alt</span>
+            </div>
+            <div class="xai-title">A.I. Motor Kararları</div>
+            <div class="xai-chevron">
+                <span class="material-icons-round">chevron_right</span>
+            </div>
+        </div>
+        <div class="xai-body">
+            <div id="xai-log-container" class="xai-log-list">
+                <!-- Loglar JS ile buraya eklenecek -->
+            </div>
+        </div>
+    </div>
+
     <!-- 3D GÖRÜNÜM MODALI -->
     <div id="modal-3d" class="modal-3d hidden">
         <div class="modal-3d-header">
@@ -798,6 +805,7 @@
     <script src="elevation-profile.js"></script>
     <script src="app.js"></script>
     <script src="analysis.js"></script>
+    <script src="inspector.js"></script>
     <script src="xai.js"></script>
     <script src="engineering.js"></script>
     <script src="export.js"></script>

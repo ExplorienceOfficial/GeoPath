@@ -360,57 +360,55 @@ def optimize_corridor(raw_path, layers, bounds, gs, road_class,
     total_det_candidates = len(candidates)
 
     # ─────────────────────────────────────────
-    # AŞAMA 2: TRUE PRIMITIVE DNA EVOLUTION
+    # AŞAMA 2: NLP MASTER OPTİMİZASYONU
     # ─────────────────────────────────────────
-    # Nokta bulutu GA'sı yerine, fiziksel vektörler (Teğet + Kurp) evrimleştirilir.
-    
-    ga_result = None
+    # Eski GA/DNA yaklaşımı yerine, B-Spline + Gradient Descent +
+    # Brückner Mass Haul tabanlı deterministik NLP optimizasyonu.
+
+    nlp_result = None
     best = det_best
     mode = "valid" if valid_opts else "best-effort"
     total_valid = len(valid_opts)
 
     try:
-        from engine.dna_optimizer import run_primitive_dna_evolution
-        
-        def dna_evaluator(path_cells):
-            ok, _, _ = validate_candidate(path_cells, elev, cell_size_y, cell_size_x, std)
-            if not ok:
-                return float('inf'), False
-            c = evaluate_cost(path_cells, layers, road_class, cell_size_y, cell_size_x, aadt)
-            return c, True
+        from engine.nlp_optimizer import nlp_optimize, validate_geometry
 
         if progress_cb:
-            progress_cb("🧬 DNA Optimizasyonu başlatılıyor (KGM Primitive Genom)...")
-            
-        # Deterministik motorun bulduğu en iyi rotayı (Skeleton) temel al
-        dna_out = run_primitive_dna_evolution(
-            base_path_grid=best[1], 
-            road_class_std=std, 
-            lcca_evaluator_fn=dna_evaluator,
-            cell_y=cell_size_y, 
+            progress_cb("🔬 NLP Master Optimizer başlatılıyor (B-Spline + Brückner)...")
+
+        dynamic_n_controls = max(15, len(best[1]) // 25)
+        nlp_out = nlp_optimize(
+            raw_path=best[1],
+            layers=layers,
+            grid_shape=(gs, gs),
+            road_class=road_class,
+            cell_y=cell_size_y,
             cell_x=cell_size_x,
-            elevation_grid=elev,
-            pop_size=20, # Performans için şimdilik düşük
-            n_gens=15,
+            aadt=aadt,
+            n_controls=dynamic_n_controls,
+            max_iter=60,
             progress_cb=progress_cb
         )
-        
-        if dna_out and dna_out["best_cost"] < float('inf') and dna_out["best_cost"] < best[0]:
-            print(f"[Corridor] DNA Engine daha iyi buldu: {dna_out['best_cost']:.1f} M TL vs {best[0]:.1f}")
-            # DNA motorunun bulduğu path'in geometrisini çıkar
-            _, _, geom = validate_candidate(dna_out["best_path"], elev, cell_size_y, cell_size_x, std)
-            best = (dna_out["best_cost"], dna_out["best_path"], geom, "DNA_Optimized")
-            mode = "dna-optimized"
+
+        if (nlp_out and nlp_out["best_cost"] < float('inf')
+                and nlp_out["best_cost"] < best[0]):
+            print(f"[Corridor] NLP Master daha iyi buldu: "
+                  f"{nlp_out['best_cost']:.1f} M TL vs {best[0]:.1f}")
+            _, _, geom = validate_candidate(
+                nlp_out["best_path"], elev, cell_size_y, cell_size_x, std)
+            best = (nlp_out["best_cost"], nlp_out["best_path"],
+                    geom, "NLP_Master")
+            mode = "nlp-optimized"
             total_valid += 1
-            ga_result = {
-                "candidates_evaluated": 20 * 15,
-                "generations_run": 15,
-                "convergence_history": [],
-                "population_diversity": 0
+            nlp_result = {
+                "iterations": nlp_out["iterations"],
+                "improvement_pct": nlp_out["improvement_pct"],
+                "mass_haul": nlp_out.get("mass_haul", {}),
+                "n_controls": nlp_out["n_controls"],
             }
-            
+
     except Exception as e:
-        print(f"[Corridor] DNA Engine failed: {e}")
+        print(f"[Corridor] NLP Master failed, falling back to deterministic: {e}")
         import traceback; traceback.print_exc()
 
     cost, path, geom, name = best
@@ -420,19 +418,19 @@ def optimize_corridor(raw_path, layers, bounds, gs, road_class,
         "best_path": path,
         "best_cost": round(cost, 2),
         "candidates_evaluated": total_det_candidates + (
-            ga_result["candidates_evaluated"] if ga_result else 0),
+            nlp_result["iterations"] * nlp_result["n_controls"] * 8 if nlp_result else 0),
         "valid_candidates": total_valid,
         "best_geometry": geom,
         "corridor_width_cells": w,
         "selected_name": name,
     }
 
-    # GA detayları
-    if ga_result:
-        result["ga_generations"] = ga_result["generations_run"]
-        result["ga_convergence"] = ga_result["convergence_history"]
-        result["ga_diversity"] = ga_result["population_diversity"]
-        result["ga_total_evaluated"] = ga_result["candidates_evaluated"]
+    # NLP detayları
+    if nlp_result:
+        result["nlp_iterations"] = nlp_result["iterations"]
+        result["nlp_improvement_pct"] = nlp_result["improvement_pct"]
+        result["nlp_mass_haul"] = nlp_result["mass_haul"]
+        result["nlp_n_controls"] = nlp_result["n_controls"]
 
     return result
 

@@ -334,31 +334,227 @@ def find_path(cost_grid, start, end, elevation=None, road_network=None,
                 g_score[new_state] = tentative_g
                 came_from[new_state] = current_state
 
-                # ── ARAZİ-BİLİNÇLİ HEURİSTİK (v2) ──
+                # ── 3D-BİLİNÇLİ HEURİSTİK (v3 — Tünel/Viyadük Farkındalığı) ──
+                # Algoritma artık sadece "yüzeyden dolanma" maliyetini değil,
+                # "dağı Tünel ile delme" veya "vadiyi Viyadük ile geçme"
+                # alternatifinin maliyetini de heuristiğe dahil eder.
                 geom_dist = math.sqrt((ny - end[0]) ** 2 + (nx - end[1]) ** 2)
                 h_base = geom_dist * min_npv_per_cell
 
                 h_elev = 0.0
                 if target_elev is not None and elevation is not None and geom_dist > 0:
                     elev_remaining = abs(float(elevation[ny, nx]) - target_elev)
-                    # Yükseklik farkını karşılamak için gereken minimum hücre sayısı
                     max_elev_per_cell = grade_limit * min_cell_length
                     if max_elev_per_cell > 0:
+                        # Yüzeyden gitme maliyeti (eski v2)
                         min_cells_for_elev = elev_remaining / max_elev_per_cell
-                        h_elev = min_cells_for_elev * min_npv_per_cell
+                        h_surface = min_cells_for_elev * min_npv_per_cell
 
-                h_score = max(h_base, h_elev)  # Her iki alt-sınırın maksimumu (admissible)
+                        # Tünel/Viyadük alternatif maliyeti (v3 yeni)
+                        # Tünel: ~180 M₺/km, Viyadük: ~400 M₺/km
+                        # Düz mesafe üzerinden tünel maliyeti
+                        straight_dist_km = (geom_dist * min_cell_length) / 1000.0
+                        h_tunnel = straight_dist_km * 180.0  # Tünel M₺/km
+
+                        # İki alternatifin minimumu (admissible kalır)
+                        h_elev = min(h_surface, h_tunnel)
+
+                h_score = max(h_base, h_elev)
                 _counter += 1
                 heapq.heappush(open_set, (tentative_g + h_score, _counter, new_state))
 
     return None
 
 
+# ═══════════════════════════════════════════════════════════
+# THETA* STYLE — 360° GÖRÜŞ HATTI YUMUŞATMASI
+# ═══════════════════════════════════════════════════════════
+# A* rotayı 16 ayrık yönle bulur. Bu post-processing katmanı
+# gereksiz ara noktaları siler ve herhangi bir açıda (0°-360°)
+# doğrudan bağlantı yaparak "grid-bağımlılığını" tamamen kırar.
+#
+# Teknik: Bresenham Line-of-Sight + Maliyet Eşiği Kontrolü
+#   İki nokta arasındaki tüm hücreleri tarar.
+#   Eğer hepsi geçilebilir (maliyet eşiğini aşmıyor ve
+#   yükseklik farkı tolere edilebilir) ise ara noktalar silinir.
+# ═══════════════════════════════════════════════════════════
+
+def _line_of_sight(cost_grid, p1, p2, elevation=None, max_cost=0.85, max_grade=0.10):
+    """
+    Bresenham çizgi taraması ile iki hücre arasında engelsiz görüş hattı
+    olup olmadığını kontrol eder.
+    
+    Args:
+        cost_grid:  Çevresel risk ızgarası (0.0 – 1.0)
+        p1, p2:     (y, x) tuple formatında iki grid hücresi
+        elevation:  Yükseklik matrisi (opsiyonel)
+        max_cost:   Bu eşiğin üzerindeki hücreler "engel" sayılır
+        max_grade:  İki nokta arası izin verilen max eğim (%10 default)
+    
+    Returns:
+        True — engelsiz görüş hattı var (doğrudan gidilebilir)
+        False — arada yüksek maliyetli hücre veya aşırı eğim var
+    """
+    y0, x0 = p1
+    y1, x1 = p2
+    rows, cols = cost_grid.shape
+    
+    dy = abs(y1 - y0)
+    dx = abs(x1 - x0)
+    sy = 1 if y0 < y1 else -1
+    sx = 1 if x0 < x1 else -1
+    err = dx - dy
+    
+    cy, cx = y0, x0
+    
+    while True:
+        # Grid sınırları kontrolü
+        if not (0 <= cy < rows and 0 <= cx < cols):
+            return False
+        
+        # Maliyet eşiği kontrolü — yüksek riskli hücreler geçilemez
+        if float(cost_grid[cy, cx]) > max_cost:
+            return False
+        
+        # Hedefe ulaştık mı?
+        if cy == y1 and cx == x1:
+            break
+        
+        e2 = 2 * err
+        if e2 > -dy:
+            err -= dy
+            cx += sx
+        if e2 < dx:
+            err += dx
+            cy += sy
+    
+    # Yükseklik kontrolü — iki uç arasındaki eğim tolere edilebilir mi?
+    if elevation is not None:
+        total_dy = abs(y1 - y0)
+        total_dx = abs(x1 - x0)
+        grid_dist = math.sqrt(total_dy ** 2 + total_dx ** 2)
+        if grid_dist > 0:
+            elev_diff = abs(float(elevation[y1, x1]) - float(elevation[y0, x0]))
+            # grid_dist hücre biriminde, 1 hücre ≈ 30-100m arası
+            # Eğim kontrolü: elev_diff / (grid_dist * tahmini_hücre_boyutu)
+            # Hücre boyutunu bilmediğimiz için oransal kontrol yapıyoruz
+            grade = elev_diff / (grid_dist * 100.0)  # ~100m hücre varsayımı
+            if grade > max_grade:
+                return False
+    
+    return True
+
+
+def smooth_path_any_angle(path, cost_grid, elevation=None, road_network=None,
+                          max_cost=0.85, max_grade=0.10, max_skip=60):
+    """
+    Theta* tarzı "İp Çekme" (String Pulling) algoritması.
+    
+    A*'ın ürettiği grid-kilitli yolu alır ve gereksiz ara noktaları
+    silerek GERÇEK 360° açıda hareket eden yumuşak bir yol üretir.
+    
+    Algoritma:
+      1. Başlangıç noktasından başla (anchor)
+      2. Yolda olabildiğince ileriye bak
+      3. Hâlâ görüş hattı (line-of-sight) varsa devam et
+      4. Görüş hattı koptuğu an, bir önceki noktayı "dönüş noktası" olarak kaydet
+      5. Tekrarla
+    
+    Sonuç: Minimum sayıda dönüş noktası, her biri herhangi bir açıda birbirine bağlı.
+    
+    Args:
+        path:         A*'ın ürettiği [(y,x), ...] formatında yol
+        cost_grid:    Çevresel risk ızgarası
+        elevation:    Yükseklik matrisi (opsiyonel)
+        road_network: Yol ağı matrisi (opsiyonel — yol üzerindeki noktalar korunur)
+        max_cost:     LOS kontrolündeki max izin verilen hücre maliyeti
+        max_grade:    LOS kontrolündeki max eğim
+        max_skip:     Tek seferde atlanabilecek max nokta sayısı (bellek güvenliği)
+    
+    Returns:
+        Yumuşatılmış [(y,x), ...] yol (daha az nokta, herhangi bir açı)
+    """
+    if not path or len(path) <= 2:
+        return path
+    
+    smoothed = [path[0]]
+    anchor = 0  # Sabit tuttuğumuz başlangıç noktası
+    
+    while anchor < len(path) - 1:
+        # Anchor'dan olabildiğince ileriye bak
+        farthest = anchor + 1
+        
+        for probe in range(anchor + 2, min(anchor + max_skip, len(path))):
+            if _line_of_sight(cost_grid, path[anchor], path[probe],
+                              elevation=elevation, max_cost=max_cost, max_grade=max_grade):
+                # Eğer yol ağı varsa, yol üzerindeki kritik noktaları koruma kontrolü
+                if road_network is not None:
+                    # Atlanan noktaların hiçbiri yol üzerinde olmamalı
+                    # (yoksa yoldan sapıyoruz demektir)
+                    skip_safe = True
+                    for skipped_idx in range(farthest, probe):
+                        sy, sx = path[skipped_idx]
+                        rows, cols = road_network.shape
+                        y_min = max(0, sy - 1); y_max = min(rows, sy + 2)
+                        x_min = max(0, sx - 1); x_max = min(cols, sx + 2)
+                        if float(np.max(road_network[y_min:y_max, x_min:x_max])) > 0.3:
+                            skip_safe = False
+                            break
+                    if not skip_safe:
+                        continue
+                farthest = probe
+            else:
+                # Bir kez kopunca, daha ilerisi de muhtemelen kopmaz
+                # Ama karmaşık arazide bazen tekrar açılabilir — devam et
+                pass
+        
+        smoothed.append(path[farthest])
+        anchor = farthest
+    
+    # Son noktanın eklenmesini garanti et
+    if smoothed[-1] != path[-1]:
+        smoothed.append(path[-1])
+    
+    # Eğer çok az nokta kaldıysa (2-3), ara noktalar ekle (interpolasyon)
+    # Bu, downstream sistemlerin (alignment engine vb.) düzgün çalışmasını sağlar
+    if len(smoothed) < 5 and len(path) > 10:
+        interpolated = []
+        for i in range(len(smoothed) - 1):
+            p1 = smoothed[i]
+            p2 = smoothed[i + 1]
+            dist = math.sqrt((p2[0] - p1[0])**2 + (p2[1] - p1[1])**2)
+            n_segments = max(1, int(dist / 5))  # Her ~5 hücrede bir ara nokta
+            for t in range(n_segments):
+                frac = t / n_segments
+                iy = int(round(p1[0] + (p2[0] - p1[0]) * frac))
+                ix = int(round(p1[1] + (p2[1] - p1[1]) * frac))
+                interpolated.append((iy, ix))
+        interpolated.append(smoothed[-1])
+        return interpolated
+    
+    # Çok kısa segmentleri de ara noktalı olarak doldur
+    # (harita üzerinde düzgün çizgi olması için)
+    result = []
+    for i in range(len(smoothed) - 1):
+        p1 = smoothed[i]
+        p2 = smoothed[i + 1]
+        dist = math.sqrt((p2[0] - p1[0])**2 + (p2[1] - p1[1])**2)
+        n_interp = max(1, int(dist / 3))  # Her ~3 hücrede bir ara nokta
+        for t in range(n_interp):
+            frac = t / n_interp
+            iy = int(round(p1[0] + (p2[0] - p1[0]) * frac))
+            ix = int(round(p1[1] + (p2[1] - p1[1]) * frac))
+            result.append((iy, ix))
+    result.append(smoothed[-1])
+    
+    return result
+
+
 def find_path_multiresolution(cost_grid, start, end, elevation=None, road_network=None,
                               road_class="devlet_yolu_2", strategy_mode="brownfield",
                               slope_grid=None, hydro_grid=None,
                               cell_size_y=100.0, cell_size_x=100.0, aadt=5000):
-    """Çok çözünürlüklü yol bulma — önce kaba, sonra ince."""
+    """Çok çözünürlüklü yol bulma — önce kaba, sonra ince, son olarak 360° yumuşatma."""
     # Kaba arama (1/4 çözünürlük)
     factor = 4
     small_cost = cost_grid[::factor, ::factor]
@@ -379,12 +575,15 @@ def find_path_multiresolution(cost_grid, start, end, elevation=None, road_networ
                        aadt=aadt)
 
     if not coarse:
-        return find_path(cost_grid, start, end,
+        raw = find_path(cost_grid, start, end,
                          elevation=elevation, road_network=road_network,
                          road_class=road_class, strategy_mode=strategy_mode,
                          slope_grid=slope_grid, hydro_grid=hydro_grid,
                          cell_size_y=cell_size_y, cell_size_x=cell_size_x,
                          aadt=aadt)
+        if raw:
+            return smooth_path_any_angle(raw, cost_grid, elevation, road_network)
+        return None
 
     # İnce arama — kaba yol etrafında ±margin bant
     margin = 12
@@ -435,4 +634,9 @@ def find_path_multiresolution(cost_grid, start, end, elevation=None, road_networ
         else:
             return None
 
-    return full_path if full_path else None
+    if not full_path:
+        return None
+
+    # ── 360° ANY-ANGLE SMOOTHING (Theta* Post-Processing) ──
+    return smooth_path_any_angle(full_path, cost_grid, elevation, road_network)
+

@@ -1,0 +1,40 @@
+{
+  "type": "FeatureCollection",
+  "name": "MTA_Diri_Fay_Hatlari_Ornek",
+  "crs": { "type": "name", "properties": { "name": "urn:ogc:def:crs:OGC:1.3:CRS84" } },
+  "features": [
+    {
+      "type": "Feature",
+      "properties": {
+        "FAY_ADI": "İzmir Fayı (Örnek)",
+        "TIP": "Normal Fay",
+        "DEPREM_POT": "Yüksek",
+        "KAYNAK": "MTA Temsili Verisi"
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [27.05, 38.35],
+          [27.15, 38.40],
+          [27.25, 38.45]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "FAY_ADI": "Seferihisar Fayı (Örnek)",
+        "TIP": "Doğrultu Atımlı Fay",
+        "DEPREM_POT": "Yüksek",
+        "KAYNAK": "MTA Temsili Verisi"
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [26.85, 38.20],
+          [26.90, 38.30]
+        ]
+      }
+    }
+  ]
+}
