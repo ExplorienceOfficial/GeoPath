@@ -246,6 +246,9 @@ def run_analysis(start, end, waypoints=None, season="auto", profile="balanced", 
                     strategy_mode="brownfield",
                     slope_grid=layers.get("slope"),
                     hydro_grid=layers.get("hydrology"),
+                    building_mask=layers.get("building_mask"),
+                    road_block_mask=layers.get("road_block_mask"),
+                    road_access_mask=layers.get("road_access_mask"),
                     cell_size_y=cell_y,
                     cell_size_x=cell_x
                 )
@@ -258,6 +261,9 @@ def run_analysis(start, end, waypoints=None, season="auto", profile="balanced", 
                     strategy_mode="greenfield",
                     slope_grid=layers.get("slope"),
                     hydro_grid=layers.get("hydrology"),
+                    building_mask=layers.get("building_mask"),
+                    road_block_mask=layers.get("road_block_mask"),
+                    road_access_mask=layers.get("road_access_mask"),
                     cell_size_y=cell_y,
                     cell_size_x=cell_x
                 )

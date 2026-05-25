@@ -28,6 +28,7 @@ from engine.real_data.afad import fetch_afad_seismic, merge_seismic_grids
 from engine.real_data.fire import fetch_active_fires, fires_to_grid
 from engine.real_data.soil import estimate_soil_risk
 from engine.real_data.seasonal import apply_seasonal_modifiers, get_season_warnings
+from engine.real_data.local_osm import fetch_local_osm_masks
 
 
 def _synthetic_fallback(layer_name, grid_size, seed=42):
@@ -141,6 +142,25 @@ def collect_real_layers(bounds, grid_size, season="auto", progress_cb=None):
         data_sources["landcover"] = "Sentetik (fallback)"
         data_sources["road_network"] = "Sentetik (fallback)"
 
+    try:
+        local_osm_masks = fetch_local_osm_masks(bounds, gs, progress_cb=progress_cb)
+        if local_osm_masks:
+            building_mask = local_osm_masks["building_mask"]
+            road_block_mask = local_osm_masks["road_block_mask"]
+            road_access_mask = local_osm_masks["road_access_mask"]
+            data_sources["building_mask"] = "Yerel Geofabrik OSM bina katmani (ODbL)"
+            data_sources["road_constraints"] = "Yerel Geofabrik OSM yol kisitlari (ODbL)"
+            any_real = True
+        else:
+            building_mask = np.zeros((gs, gs), dtype=bool)
+            road_block_mask = np.zeros((gs, gs), dtype=bool)
+            road_access_mask = np.zeros((gs, gs), dtype=bool)
+    except Exception as e:
+        print(f"[Collector] Yerel OSM maske hatasi: {e}")
+        building_mask = np.zeros((gs, gs), dtype=bool)
+        road_block_mask = np.zeros((gs, gs), dtype=bool)
+        road_access_mask = np.zeros((gs, gs), dtype=bool)
+
     # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
     # 3. SİSMİK RİSK (USGS + AFAD)
     # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -235,6 +255,9 @@ def collect_real_layers(bounds, grid_size, season="auto", progress_cb=None):
     # (fiziksel yükseklik ve mevcut yollar mevsimle değişmez)
     modified_layers["elevation"] = elevation
     modified_layers["road_network"] = road_network
+    modified_layers["building_mask"] = building_mask
+    modified_layers["road_block_mask"] = road_block_mask
+    modified_layers["road_access_mask"] = road_access_mask
 
     # Mevsim bilgisi
     season_info = get_season_warnings(season)
@@ -242,7 +265,8 @@ def collect_real_layers(bounds, grid_size, season="auto", progress_cb=None):
     print("─" * 60)
     # Sadece ana katmanları say (ara kayıtları sayma)
     main_layers = ["elevation", "slope", "hydrology", "settlement", "vegetation",
-                   "landcover", "seismic", "soil", "fire", "road_network"]
+                   "landcover", "seismic", "soil", "fire", "road_network",
+                   "building_mask", "road_constraints"]
     real_count = 0
     total_count = 0
     for key in main_layers:

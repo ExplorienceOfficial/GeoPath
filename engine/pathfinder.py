@@ -180,6 +180,7 @@ def build_cost_grid(layers, weights, elevation=None):
 def find_path(cost_grid, start, end, elevation=None, road_network=None,
               road_class="devlet_yolu_2", strategy_mode="brownfield",
               slope_grid=None, hydro_grid=None,
+              building_mask=None, road_block_mask=None, road_access_mask=None,
               cell_size_y=100.0, cell_size_x=100.0, aadt=5000):
     """
     LCCA Tabanlı Durum-Genişletilmiş A* Yönlendirici.
@@ -247,6 +248,33 @@ def find_path(cost_grid, start, end, elevation=None, road_network=None,
             ny, nx = cy + dy, cx + dx
             if not (0 <= ny < rows and 0 <= nx < cols):
                 continue
+
+            is_knight = (abs(dy) + abs(dx)) >= 3
+            mid_cell = None
+            if is_knight:
+                mid_y, mid_x = cy + dy // 2, cx + dx // 2
+                if abs(dy) == 2:
+                    mid_y = cy + (1 if dy > 0 else -1)
+                if abs(dx) == 2:
+                    mid_x = cx + (1 if dx > 0 else -1)
+                if 0 <= mid_y < rows and 0 <= mid_x < cols:
+                    mid_cell = (mid_y, mid_x)
+
+            protected_endpoint = (ny, nx) == start or (ny, nx) == end
+            if building_mask is not None and not protected_endpoint:
+                if bool(building_mask[ny, nx]):
+                    continue
+                if mid_cell is not None and bool(building_mask[mid_cell[0], mid_cell[1]]):
+                    continue
+
+            if road_block_mask is not None and not protected_endpoint:
+                access_ok = road_access_mask is not None and bool(road_access_mask[ny, nx])
+                if bool(road_block_mask[ny, nx]) and not access_ok:
+                    continue
+                if mid_cell is not None:
+                    mid_access_ok = road_access_mask is not None and bool(road_access_mask[mid_cell[0], mid_cell[1]])
+                    if bool(road_block_mask[mid_cell[0], mid_cell[1]]) and not mid_access_ok:
+                        continue
 
             new_dir = dir_i
             new_state = (ny, nx, new_dir)
@@ -318,8 +346,12 @@ def find_path(cost_grid, start, end, elevation=None, road_network=None,
             # ── GELİŞMİŞ KAVŞAK MALİYETİ (v2) ──
             # Yol ↔ arazi geçişinde açı-duyarlı maliyet
             if current_on_road and not is_on_road:
+                if road_access_mask is not None and not bool(road_access_mask[cy, cx]):
+                    continue
                 move_cost += _junction_cost("exit", road_class, turn)
             elif not current_on_road and is_on_road:
+                if road_access_mask is not None and not bool(road_access_mask[ny, nx]):
+                    continue
                 move_cost += _junction_cost("merge", road_class, turn)
 
             # ── AASHTO VOC: HIZ DEĞİŞİM DÖNGÜSÜ (v3 — 16 yön) ──
@@ -357,6 +389,7 @@ def find_path(cost_grid, start, end, elevation=None, road_network=None,
 def find_path_multiresolution(cost_grid, start, end, elevation=None, road_network=None,
                               road_class="devlet_yolu_2", strategy_mode="brownfield",
                               slope_grid=None, hydro_grid=None,
+                              building_mask=None, road_block_mask=None, road_access_mask=None,
                               cell_size_y=100.0, cell_size_x=100.0, aadt=5000):
     """Çok çözünürlüklü yol bulma — önce kaba, sonra ince."""
     # Kaba arama (1/4 çözünürlük)
@@ -366,6 +399,9 @@ def find_path_multiresolution(cost_grid, start, end, elevation=None, road_networ
     small_road = road_network[::factor, ::factor] if road_network is not None else None
     small_slope = slope_grid[::factor, ::factor] if slope_grid is not None else None
     small_hydro = hydro_grid[::factor, ::factor] if hydro_grid is not None else None
+    small_building = building_mask[::factor, ::factor] if building_mask is not None else None
+    small_road_block = road_block_mask[::factor, ::factor] if road_block_mask is not None else None
+    small_road_access = road_access_mask[::factor, ::factor] if road_access_mask is not None else None
 
     s_start = (start[0] // factor, start[1] // factor)
     s_end = (end[0] // factor, end[1] // factor)
@@ -374,6 +410,9 @@ def find_path_multiresolution(cost_grid, start, end, elevation=None, road_networ
                        elevation=small_elev, road_network=small_road,
                        road_class=road_class, strategy_mode=strategy_mode,
                        slope_grid=small_slope, hydro_grid=small_hydro,
+                       building_mask=small_building,
+                       road_block_mask=small_road_block,
+                       road_access_mask=small_road_access,
                        cell_size_y=cell_size_y * factor,
                        cell_size_x=cell_size_x * factor,
                        aadt=aadt)
@@ -383,6 +422,9 @@ def find_path_multiresolution(cost_grid, start, end, elevation=None, road_networ
                          elevation=elevation, road_network=road_network,
                          road_class=road_class, strategy_mode=strategy_mode,
                          slope_grid=slope_grid, hydro_grid=hydro_grid,
+                         building_mask=building_mask,
+                         road_block_mask=road_block_mask,
+                         road_access_mask=road_access_mask,
                          cell_size_y=cell_size_y, cell_size_x=cell_size_x,
                          aadt=aadt)
 
@@ -410,6 +452,9 @@ def find_path_multiresolution(cost_grid, start, end, elevation=None, road_networ
         sub_road = road_network[y_min_b:y_max_b, x_min_b:x_max_b] if road_network is not None else None
         sub_slope = slope_grid[y_min_b:y_max_b, x_min_b:x_max_b] if slope_grid is not None else None
         sub_hydro = hydro_grid[y_min_b:y_max_b, x_min_b:x_max_b] if hydro_grid is not None else None
+        sub_building = building_mask[y_min_b:y_max_b, x_min_b:x_max_b] if building_mask is not None else None
+        sub_road_block = road_block_mask[y_min_b:y_max_b, x_min_b:x_max_b] if road_block_mask is not None else None
+        sub_road_access = road_access_mask[y_min_b:y_max_b, x_min_b:x_max_b] if road_access_mask is not None else None
 
         local_start = (seg_start_y - y_min_b, seg_start_x - x_min_b)
         local_end = (seg_end_y - y_min_b, seg_end_x - x_min_b)
@@ -423,6 +468,9 @@ def find_path_multiresolution(cost_grid, start, end, elevation=None, road_networ
                              elevation=sub_elev, road_network=sub_road,
                              road_class=road_class, strategy_mode=strategy_mode,
                              slope_grid=sub_slope, hydro_grid=sub_hydro,
+                             building_mask=sub_building,
+                             road_block_mask=sub_road_block,
+                             road_access_mask=sub_road_access,
                              cell_size_y=cell_size_y, cell_size_x=cell_size_x,
                              aadt=aadt)
 
