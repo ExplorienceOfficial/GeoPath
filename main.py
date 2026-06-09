@@ -22,6 +22,7 @@ from engine.vertical_geometry import design_vertical_alignment
 from engine.quality_gate import run_quality_gate
 from engine.export_landxml import generate_landxml, generate_station_report
 from engine.corridor import optimize_corridor
+from engine.traffic_model import analyze_traffic_demand
 
 import tkinter as tk
 from tkinter import filedialog
@@ -695,6 +696,26 @@ def run_analysis(start, end, waypoints=None, season="auto", profile="balanced", 
             print(f"[Winter] Hata: {we2}")
             winter_data = {"summary": ""}
 
+        # ── Trafik Talep ve Kapasite (O-D & HCM) ──
+        _progress("🚗 Trafik Talep ve Kapasite (O-D) simüle ediliyor...")
+        try:
+            traffic_demand = analyze_traffic_demand(route, layers, bounds, gs, start, end, road_class, lanes=lanes)
+            
+            # Kritik noktalara bilgilendirme olarak ekle (katsayısı düşük, sadece uyarı/info verir)
+            critical_points.append({
+                "lat": route["coords"][0][0] if route.get("coords") else start["lat"],
+                "lng": route["coords"][0][1] if route.get("coords") else start["lng"],
+                "km": 0.0,
+                "icon": "🚗",
+                "title": "Trafik Kapasite Simülasyonu",
+                "description": traffic_demand["summary"],
+                "type": "info"
+            })
+        except Exception as te:
+            print(f"[Traffic] Hata: {te}")
+            import traceback; traceback.print_exc()
+            traffic_demand = {"summary": "Trafik simülasyonu yapılamadı."}
+
         # ── Mühendislik Karar Noktaları (Road Intelligence) ──
         _progress("🧠 Mühendislik kararları analiz ediliyor...")
         try:
@@ -770,6 +791,7 @@ def run_analysis(start, end, waypoints=None, season="auto", profile="balanced", 
             "eia": eia_data,
             "landslide": landslide_report,
             "weather": weather_data,
+            "traffic_demand": traffic_demand,
             # ── KGM Dijital İkiz Modülleri ──
             "kgm_compliance": kgm_compliance,
             "uys_sections": uys_sections,

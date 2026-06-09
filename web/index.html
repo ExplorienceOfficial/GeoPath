@@ -124,6 +124,8 @@
         </div>
 
         <!-- ARAÇ BUTONLARI -->
+        <button class="tb-icon-btn" id="btn-route-details" title="Çok Kapsamlı Yol Detayları (Tüm Raporlar)">
+            <span class="material-icons-round" style="color:var(--primary)">receipt_long</span></button>
         <button class="tb-icon-btn" id="btn-export-pdf" title="PDF Dışa Aktar" onclick="exportPDF()">
             <span class="material-icons-round">picture_as_pdf</span></button>
         <button class="tb-icon-btn" id="btn-save" title="Projeyi Kaydet — .geopath / .kmz / .dwg (Ctrl+S)">
@@ -550,6 +552,24 @@
         </div>
     </div>
 
+    <!-- YOL DETAYLARI MODALI (KAPSAMLI RAPOR) -->
+    <div id="modal-route-details" class="modal-3d hidden" style="z-index: 10000; flex-direction: column;">
+        <div class="modal-3d-header" style="background: var(--bg-card); border-bottom: 1px solid var(--brd);">
+            <div class="modal-3d-title">
+                <span class="material-icons-round" style="color: var(--primary)">receipt_long</span>
+                <h3>Çok Kapsamlı Yol Detayları</h3>
+                <span class="modal-3d-sub">Mühendislik · Maliyet · Trafik · Standartlar · Geometri</span>
+            </div>
+            <button id="close-route-details-btn" class="modal-3d-close"><span class="material-icons-round">close</span></button>
+        </div>
+        <div class="modal-3d-body" id="route-details-content" style="padding: 24px; overflow-y: auto; background: var(--bg); color: var(--t2); height: 100%;">
+            <div style="text-align:center; padding:40px; color:var(--t3);">
+                <span class="material-icons-round" style="font-size:48px; margin-bottom:16px; opacity:0.5;">analytics</span>
+                <p>Henüz analiz yapılmadı veya veri yok.</p>
+            </div>
+        </div>
+    </div>
+
     <!-- HARİTA -->
     <div id="map"></div>
 
@@ -815,6 +835,7 @@
     <script src="accounts.js"></script>
     <script src="kgm-dashboard.js"></script>
     <script src="context-menu.js"></script>
+    <script src="route-details.js"></script>
 </body>
 
 </html>
