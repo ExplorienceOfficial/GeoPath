@@ -110,6 +110,8 @@ def collect_real_layers(bounds, grid_size, season="auto", progress_cb=None):
             landcover = osm_result.get("landcover", np.zeros((gs, gs)))
             flood_risk = osm_result.get("flood_risk", np.zeros((gs, gs)))
             road_network = osm_result.get("road_network", np.zeros((gs, gs)))
+            restricted = osm_result.get("restricted", np.zeros((gs, gs)))
+            restricted_polygons = osm_result.get("restricted_polygons", [])
             existing_bridges = osm_result.get("bridges", [])
             existing_tunnels = osm_result.get("tunnels", [])
 
@@ -133,6 +135,8 @@ def collect_real_layers(bounds, grid_size, season="auto", progress_cb=None):
         landcover = _synthetic_fallback("landcover", gs, seed + 6) * 0.3
         flood_risk = np.zeros((gs, gs))
         road_network = np.zeros((gs, gs))
+        restricted = np.zeros((gs, gs))
+        restricted_polygons = []
         existing_bridges = []
         existing_tunnels = []
         data_sources["hydrology"] = "Sentetik (fallback)"
@@ -140,6 +144,7 @@ def collect_real_layers(bounds, grid_size, season="auto", progress_cb=None):
         data_sources["vegetation"] = "Sentetik (fallback)"
         data_sources["landcover"] = "Sentetik (fallback)"
         data_sources["road_network"] = "Sentetik (fallback)"
+        data_sources["restricted"] = "Sentetik (fallback)"
 
     # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
     # 3. SİSMİK RİSK (USGS + AFAD)
@@ -227,6 +232,12 @@ def collect_real_layers(bounds, grid_size, season="auto", progress_cb=None):
         "hydrology": hydrology,
         "vegetation": vegetation,
         "settlement": settlement,
+        "landcover": landcover,
+        "flood_risk": flood_risk,
+        "road_network": road_network,
+        "restricted": restricted,
+        "restricted_polygons": restricted_polygons,
+        "usgs_seismic": usgs_seismic,
     }
 
     modified_layers = apply_seasonal_modifiers(pre_season_layers, season)

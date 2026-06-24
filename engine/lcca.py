@@ -249,7 +249,11 @@ def budget_impact_analysis(route, year=2025):
 
 
 
-def calculate_cell_lcca(grade, is_on_road, is_diagonal, risk_score, cell_size_m, road_class="devlet_yolu_2", strategy_mode="brownfield", aadt=5000, hydro_score=0.0):
+def calculate_cell_lcca(grade, is_on_road, is_diagonal, risk_score, 
+                        cell_size_m, road_class="devlet_yolu_2", 
+                        strategy_mode="brownfield", aadt=5000, 
+                        hydro_score=0.0, restricted_score=0.0,
+                        settlement_score=0.0):
     """
     KGM / AASHTO Standartlarına göre 1 hücrenin (Milyon TL) Yaşam Döngüsü NBD'si.
     Bu fonksiyon hem Pathfinder hem de Karar Destek modülleri için TEK DOĞRULUK KAYNAĞIDIR.
@@ -297,9 +301,10 @@ def calculate_cell_lcca(grade, is_on_road, is_diagonal, risk_score, cell_size_m,
     pv_factor_20y = 9.818  # 20 yıl, %8 reel iskonto
     opex_npv = annual_voc_m * pv_factor_20y
     
-    # Mevcut yol üzerindeysek OPEX'i de azalt (algoritmanın yolu takip etmesi için güçlü teşvik)
+    # Mevcut yol üzerindeysek OPEX (Taşıt İşletme Gideri) indirimi YOKTUR.
+    # Benzin tüketimi aynıdır. Sadece yol daha kaliteli olabilir, ama adaletli olması için çarpan 1.0 bırakıldı.
     if is_on_road and strategy_mode != "greenfield":
-        opex_npv *= 0.25  # İnce ayar: Yol takip etme teşviki makul seviyeye çekildi.
+        opex_npv *= 1.0
     
     # ══ CAPEX: KGM 2026 Birim Fiyat Cetveli ══
     if is_on_road and strategy_mode != "greenfield":
@@ -332,11 +337,35 @@ def calculate_cell_lcca(grade, is_on_road, is_diagonal, risk_score, cell_size_m,
         if hydro_score > 0.8:
             # Deniz, göl veya devasa su kütlesi geçişi — imkansız/aşırı maliyetli
             hydro_capex = 50000.0 * cell_km  # 50 Milyar TL/km (Geçişi tamamen bloke etmek için)
-        elif hydro_score > 0.4:
-            # Nehir/Dere geçişi → Köprü/Viyadük birim fiyatı ~400 M₺/km (KGM 2026)
-            hydro_capex = (400.0 - 40.7) * cell_km * hydro_score
+            grade_capex = 0.0
+        elif hydro_score > 0.0:
+            # Herhangi bir dere/nehir geçişi → Kesinlikle Köprü/Viyadük yapılacak (Kullanıcı talebi %100 köprü)
+            hydro_capex = 400.0 * cell_km * max(hydro_score, 0.2)
+            # Köprü yapıldığı için zemin dolgusu veya hafriyat (grade_capex) İPTAL!
+            grade_capex = 0.0
             
-        capex_npv = base_capex + grade_capex + hydro_capex
+        # GERÇEKÇİ KAMULAŞTIRMA VE ÇEVRESEL BEDEL (Expropriation CAPEX)
+        # Şehir içinden veya ormandan geçerken risk_score yükselir.
+        # Bu durumda gerçekçi bir piyasa/kamulaştırma bedeli ekliyoruz (~150 M₺/km maksimum)
+        # Blokaj yok; eğer LCCA'ya göre (uzun yol OPEX'i) burayı yıkmak daha karlıysa yıkar.
+        expropriation_capex = risk_score * 150.0 * cell_km
+
+        # YERLEŞİM YERİ (SETTLEMENT) ÖZEL CEZASI
+        # Kullanıcının talebi üzerine yerleşim yerlerinden "olabildiğince kaçınmak" için devasa kentsel dönüşüm/yıkım maliyeti.
+        # Zorunlu olmadıkça (başka alternatif yoksa) tercih edilmemesi için yüksek kamulaştırma bedeli.
+        settlement_capex = 0.0
+        if settlement_score > 0.05:
+            # Şehir içi zorunlu geçiş bedeli (km başına ~50000 M₺ - Yerleşimden kesinlikle kaçınması için)
+            settlement_capex = settlement_score * 50000.0 * cell_km
+        
+        # ── ÖZEL/KAMU ALANLARI (YASAK BÖLGELER) ──
+        # Cumhurbaşkanlığı, Askeri birlikler, Kampüsler, Hastaneler
+        restricted_capex = 0.0
+        if restricted_score > 0.5:
+            # 50 Milyar TL ekstra ceza = Geçilemez blokaj
+            restricted_capex = 50000.0 * cell_km
+            
+        capex_npv = base_capex + grade_capex + hydro_capex + expropriation_capex + settlement_capex + restricted_capex
         
         # KGM Bakım Dairesi standart bakım maliyetleri (yeni yol)
         annual_maint = (0.42 + 0.13) * cell_km

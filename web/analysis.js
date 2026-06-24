@@ -76,7 +76,11 @@ function renderCost(r){
     h+=`<div class="cost-hl"><p class="big">${c.grand_total} Milyon ₺</p><p class="sub">Toplam Tahmini Maliyet · ${c.distance_km} km · ${c.per_km} M₺/km</p></div>`;
     h+=`<p class="sec-title"><span class="material-icons-round">receipt_long</span>Kalem Bazlı Döküm</p>`;
     h+=`<table class="cost-tbl" id="cost-table"><thead><tr><th>Kalem</th><th style="text-align:right">M₺/km</th><th style="text-align:right">Toplam</th></tr></thead><tbody>`;
-    c.items.forEach(i=>{h+=`<tr data-filter="${i.name.toLowerCase()}"><td>${i.name}</td><td style="text-align:right">${i.unit}</td><td style="text-align:right">${i.total} M₺</td></tr>`});
+    c.items.forEach(i=>{
+        let encodedInfo = encodeURIComponent(i.info || '');
+        let infoIcon = i.info ? `<span class="material-icons-round" onclick="showCostInfo('${i.name}', decodeURIComponent('${encodedInfo}'))" style="font-size:14px;color:#94a3b8;cursor:pointer;vertical-align:middle;margin-left:4px;transition:color 0.2s;" onmouseover="this.style.color='var(--blue)'" onmouseout="this.style.color='#94a3b8'">info</span>` : '';
+        h+=`<tr data-filter="${i.name.toLowerCase()}"><td>${i.name}${infoIcon}</td><td style="text-align:right">${i.unit}</td><td style="text-align:right">${i.total} M₺</td></tr>`
+    });
     h+=`<tr class="tot"><td>GENEL TOPLAM</td><td></td><td style="text-align:right">${c.grand_total} M₺</td></tr></tbody></table>`;
     body.innerHTML=h;
 }
@@ -121,3 +125,33 @@ function drawElevChart(elev,dist){
     ctx.textAlign='right';for(let i=0;i<=4;i++)ctx.fillText(Math.round(mn+(rn/4)*(4-i))+'m',pL-4,pT+(cH/4)*i+3);
     ctx.textAlign='center';for(let i=0;i<=4;i++)ctx.fillText((mD/4*i).toFixed(1)+'km',pL+(cW/4)*i,H-6);
 }
+
+// ═══ MALİYET BİLGİ MODALI ═══
+window.showCostInfo = function(name, info) {
+    let overlay = document.getElementById('cost-info-modal');
+    if(!overlay) {
+        overlay = document.createElement('div');
+        overlay.id = 'cost-info-modal';
+        overlay.className = 'geo-modal-overlay';
+        overlay.innerHTML = `
+            <div class="geo-modal" style="max-width: 420px; padding: 24px;">
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px;">
+                    <div style="display:flex; align-items:center; gap:8px;">
+                        <span class="material-icons-round" style="color:var(--blue);">info</span>
+                        <h3 id="cim-title" style="margin:0; font-size:16px; color:var(--text); font-weight:700;"></h3>
+                    </div>
+                    <button onclick="document.getElementById('cost-info-modal').style.display='none'" style="background:none; border:none; color:var(--text-light); cursor:pointer; padding:4px;"><span class="material-icons-round">close</span></button>
+                </div>
+                <p id="cim-desc" style="color:var(--text-light); font-size:14px; line-height:1.6; margin:0;"></p>
+            </div>
+        `;
+        document.body.appendChild(overlay);
+        // click outside to close
+        overlay.addEventListener('click', e => {
+            if(e.target === overlay) overlay.style.display='none';
+        });
+    }
+    document.getElementById('cim-title').textContent = name;
+    document.getElementById('cim-desc').textContent = info;
+    overlay.style.display = 'flex';
+};

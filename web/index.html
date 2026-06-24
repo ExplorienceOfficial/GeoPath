@@ -8,6 +8,8 @@
     <link rel="icon" type="image/png" href="icon.png">
     <link rel="apple-touch-icon" href="icon.png">
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.4.1/dist/MarkerCluster.css" />
+    <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.4.1/dist/MarkerCluster.Default.css" />
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap"
         rel="stylesheet">
     <link href="https://fonts.googleapis.com/icon?family=Material+Icons+Round" rel="stylesheet">
@@ -119,7 +121,8 @@
         <div class="tb-spacer"></div>
 
         <!-- HAVA DURUMU WİDGET -->
-        <div id="weather-widget" class="tb-weather" title="Bölge Hava Durumu" style="cursor:pointer" onclick="document.getElementById('btn-winter')?.click()">
+        <div id="weather-widget" class="tb-weather" title="Bölge Hava Durumu" style="cursor:pointer"
+            onclick="document.getElementById('btn-winter')?.click()">
             <span class="material-icons-round" style="font-size:14px;color:var(--t3)">cloud</span>
         </div>
 
@@ -543,7 +546,8 @@
     <div class="fp" id="fp-inspector" style="width:420px;max-height:80vh">
         <div class="fp-head" style="border-bottom:2px solid #f59e0b">
             <h3><span class="material-icons-round" style="color:#f59e0b">fact_check</span>Güzergah Denetim Raporu</h3>
-            <div class="fp-actions"><button class="fp-close" data-close="fp-inspector"><span class="material-icons-round">close</span></button></div>
+            <div class="fp-actions"><button class="fp-close" data-close="fp-inspector"><span
+                        class="material-icons-round">close</span></button></div>
         </div>
         <div class="fp-body" id="inspector-body" style="max-height:calc(80vh - 48px);overflow-y:auto">
             <div class="fp-empty"><span class="material-icons-round">fact_check</span>
@@ -560,12 +564,180 @@
                 <h3>Çok Kapsamlı Yol Detayları</h3>
                 <span class="modal-3d-sub">Mühendislik · Maliyet · Trafik · Standartlar · Geometri</span>
             </div>
-            <button id="close-route-details-btn" class="modal-3d-close"><span class="material-icons-round">close</span></button>
+            <button id="close-route-details-btn" class="modal-3d-close"><span
+                    class="material-icons-round">close</span></button>
         </div>
-        <div class="modal-3d-body" id="route-details-content" style="padding: 24px; overflow-y: auto; background: var(--bg); color: var(--t2); height: 100%;">
+        <div class="modal-3d-body" id="route-details-content"
+            style="padding: 24px; overflow-y: auto; background: var(--bg); color: var(--t2); height: 100%;">
             <div style="text-align:center; padding:40px; color:var(--t3);">
-                <span class="material-icons-round" style="font-size:48px; margin-bottom:16px; opacity:0.5;">analytics</span>
+                <span class="material-icons-round"
+                    style="font-size:48px; margin-bottom:16px; opacity:0.5;">analytics</span>
                 <p>Henüz analiz yapılmadı veya veri yok.</p>
+            </div>
+        </div>
+    </div>
+
+    <!-- OPTİMİZASYON ÖNERİ MODALI (Marker Snapping) -->
+    <div id="optimization-modal" class="modal-3d hidden"
+        style="z-index: 10005; flex-direction: column; width:450px; height:auto; max-height:80vh;">
+        <div class="modal-3d-header" style="background: var(--bg-card); border-bottom: 1px solid var(--brd);">
+            <div class="modal-3d-title">
+                <span class="material-icons-round" style="color: var(--amber)">auto_fix_high</span>
+                <h3>Güzergah Optimizasyon Önerisi</h3>
+                <span class="modal-3d-sub">Yapay Zeka Asistanı</span>
+            </div>
+            <button id="opt-close-btn" class="modal-3d-close"><span class="material-icons-round">close</span></button>
+        </div>
+        <div class="modal-3d-body"
+            style="padding: 24px; background: var(--bg); color: var(--t1); display: flex; flex-direction: column; gap: 16px;">
+            <div
+                style="display:flex; align-items:flex-start; gap:16px; background:var(--inp); padding:16px; border-radius:12px; border:1px solid var(--brd);">
+                <span class="material-icons-round" style="color:var(--amber); font-size:32px;">lightbulb</span>
+                <p id="opt-reason-text" style="margin:0; font-size:14px; line-height:1.6; color:var(--t2);"></p>
+            </div>
+            <div style="display:flex; gap:12px; justify-content:flex-end; margin-top:8px;">
+                <button id="opt-ignore-btn"
+                    style="padding:10px 16px; border-radius:8px; border:1px solid var(--brd); background:transparent; color:var(--t2); font-weight:600; cursor:pointer; transition:all 0.2s;">Yoksay</button>
+                <button id="opt-accept-btn"
+                    style="padding:10px 16px; border-radius:8px; border:none; background:var(--grad1); color:#fff; font-weight:600; cursor:pointer; box-shadow:0 4px 12px var(--pris); transition:all 0.2s;">Yeni
+                    Konumu Kabul Et</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- A.I. STRATEJİ SİHİRBAZI MODALI -->
+    <div id="ai-wizard-modal" class="geo-modal-overlay hidden">
+        <div class="geo-modal geo-modal-wide">
+            <div class="geo-modal-header">
+                <div class="geo-modal-title">
+                    <span class="material-icons-round" style="color: var(--amber)">psychology</span>
+                    <div>
+                        <h3>A.I. Strateji Sihirbazı</h3>
+                        <p>Lütfen kritik mühendislik kararlarını belirleyin</p>
+                    </div>
+                </div>
+                <button id="aiw-close-btn" class="geo-modal-close"><span class="material-icons-round">close</span></button>
+            </div>
+            <div class="geo-modal-body" id="aiw-body" style="display:flex; flex-direction:column; gap:20px;">
+                <!-- Sorular buraya JS ile yüklenecek -->
+            </div>
+            <div class="geo-modal-footer">
+                <span id="aiw-status" style="font-size:12px; color:var(--t3); font-weight:600;">Seçim yapmadan da devam edebilirsiniz</span>
+                <button id="aiw-start-btn" style="padding:10px 24px; border-radius:8px; border:none; background:var(--grad1); color:#fff; font-weight:700; cursor:pointer; box-shadow:0 4px 12px var(--pris); transition:all 0.2s;">Analizi Başlat</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- ANALİZ MODU SEÇİM MODALI -->
+    <div id="analysis-mode-modal" class="geo-modal-overlay hidden">
+        <div class="geo-modal">
+            <div class="geo-modal-header">
+                <div class="geo-modal-title">
+                    <span class="material-icons-round" style="color: var(--primary)">play_arrow</span>
+                    <div>
+                        <h3>Analiz Modu</h3>
+                        <p>Nasıl bir analiz yapmak istersiniz?</p>
+                    </div>
+                </div>
+                <button id="amode-close-btn" class="geo-modal-close"><span class="material-icons-round">close</span></button>
+            </div>
+            <div class="geo-modal-body" style="display: flex; flex-direction: column; gap: 16px;">
+                <div style="display:flex; flex-direction:column; gap:8px;">
+                    <div id="amode-quick-btn" class="geo-action-card">
+                        <div class="ac-icon"><span class="material-icons-round" style="color:var(--primary);">flash_on</span></div>
+                        <div class="geo-action-content">
+                            <h4>Hızlı Analiz (A.I. Otomatik)</h4>
+                            <p>Yapay zeka tüm mühendislik parametrelerini otomatik belirler.</p>
+                        </div>
+                    </div>
+                    <div id="qa-lanes-container" style="display:flex; flex-direction:column; gap:8px; padding:12px; background:var(--card); border-radius:12px; border:1px solid var(--brd);">
+                        <!-- Dinamik olarak app.js tarafından doldurulacak -->
+                    </div>
+                </div>
+                <div id="amode-detailed-btn" class="geo-action-card">
+                    <div class="ac-icon"><span class="material-icons-round" style="color:#f59e0b;">engineering</span></div>
+                    <div class="geo-action-content">
+                        <h4>Detaylı Analiz (KGM Verileri)</h4>
+                        <p>Yol Sınıfı, Trafik Hacmi, Eğim gibi parametreleri manuel girin.</p>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- DETAYLI ANALİZ (KGM) FORMU MODALI -->
+    <div id="detailed-analysis-modal" class="geo-modal-overlay hidden">
+        <div class="geo-modal geo-modal-wide">
+            <div class="geo-modal-header">
+                <div class="geo-modal-title">
+                    <span class="material-icons-round" style="color: #f59e0b">engineering</span>
+                    <div>
+                        <h3>Yol Verileri Cetveli (KGM)</h3>
+                        <p>Mühendislik parametrelerini manuel yapılandırın</p>
+                    </div>
+                </div>
+                <button id="damode-close-btn" class="geo-modal-close"><span class="material-icons-round">close</span></button>
+            </div>
+            <div class="geo-modal-body" style="display:grid; grid-template-columns:1fr 1fr; gap:16px;">
+                <div style="display:flex; flex-direction:column; gap:6px;">
+                    <label style="font-size:13px; font-weight:600; color:var(--t2);">Yolun Sınıfı</label>
+                    <select id="da-road-class" class="styled-select" style="width:100%; border:1px solid var(--brd); border-radius:8px;">
+                        <option value="otoyol">Otoyol</option>
+                        <option value="devlet_yolu_1" selected>Devlet Yolu (1. Sınıf)</option>
+                        <option value="devlet_yolu_2">Devlet Yolu (2. Sınıf)</option>
+                        <option value="il_yolu">İl Yolu</option>
+                    </select>
+                </div>
+
+                <div style="display:flex; flex-direction:column; gap:6px;">
+                    <label style="font-size:13px; font-weight:600; color:var(--t2);">Ort. Günlük Trafik (AADT)</label>
+                    <input type="number" id="da-aadt" value="5000" style="padding:10px; border-radius:8px; border:1px solid var(--brd); background:var(--inp); color:var(--t1);" />
+                </div>
+
+                <div style="display:flex; flex-direction:column; gap:6px;">
+                    <label style="font-size:13px; font-weight:600; color:var(--t2);">Proje Tasarım Hızı (km/sa)</label>
+                    <input type="number" id="da-speed" value="110" style="padding:10px; border-radius:8px; border:1px solid var(--brd); background:var(--inp); color:var(--t1);" />
+                </div>
+
+                <div style="display:flex; flex-direction:column; gap:6px;">
+                    <label style="font-size:13px; font-weight:600; color:var(--t2);">Zemin Arıza Cinsi</label>
+                    <select id="da-terrain" class="styled-select" style="width:100%; border:1px solid var(--brd); border-radius:8px;">
+                        <option value="duz">Düz</option>
+                        <option value="dalgali" selected>Dalgalı</option>
+                        <option value="daglik">Dağlık</option>
+                    </select>
+                </div>
+
+                <div style="display:flex; flex-direction:column; gap:6px;">
+                    <label style="font-size:13px; font-weight:600; color:var(--t2);">Max. Eğim (%)</label>
+                    <input type="number" id="da-max-slope" value="8" style="padding:10px; border-radius:8px; border:1px solid var(--brd); background:var(--inp); color:var(--t1);" />
+                </div>
+
+                <div style="display:flex; flex-direction:column; gap:6px; grid-column: 1 / -1;">
+                    <label style="font-size:13px; font-weight:600; color:var(--t2);">Bölüm (Segment) Bazlı Şerit Sayısı</label>
+                    <div id="da-lanes-container" style="display:flex; flex-direction:column; gap:8px; padding:12px; background:var(--card); border-radius:12px; border:1px solid var(--brd);">
+                        <!-- Dinamik olarak app.js tarafından doldurulacak -->
+                    </div>
+                </div>
+
+                <div style="display:flex; flex-direction:column; gap:6px;">
+                    <label style="font-size:13px; font-weight:600; color:var(--t2);">Şerit Genişliği (m)</label>
+                    <input type="number" step="0.1" id="da-lane-width" value="3.5" style="padding:10px; border-radius:8px; border:1px solid var(--brd); background:var(--inp); color:var(--t1);" />
+                </div>
+
+                <div style="display:flex; flex-direction:column; gap:6px;">
+                    <label style="font-size:13px; font-weight:600; color:var(--t2);">Platform Genişliği (m)</label>
+                    <input type="number" step="0.1" id="da-platform-width" value="25.0" style="padding:10px; border-radius:8px; border:1px solid var(--brd); background:var(--inp); color:var(--t1);" />
+                </div>
+
+                <div style="display:flex; flex-direction:column; gap:6px;">
+                    <label style="font-size:13px; font-weight:600; color:var(--t2);">Refüj Genişliği (m)</label>
+                    <input type="number" step="0.1" id="da-refuge-width" value="4.0" style="padding:10px; border-radius:8px; border:1px solid var(--brd); background:var(--inp); color:var(--t1);" />
+                </div>
+            </div>
+            <div class="geo-modal-footer" style="justify-content:flex-end; gap:12px;">
+                <button id="damode-cancel-btn" style="padding:10px 16px; border-radius:8px; border:1px solid var(--brd); background:transparent; color:var(--t2); font-weight:600; cursor:pointer;">İptal</button>
+                <button id="damode-start-btn" style="padding:10px 24px; border-radius:8px; border:none; background:var(--grad1); color:#fff; font-weight:700; cursor:pointer; box-shadow:0 4px 12px var(--pris);">Analizi Başlat</button>
             </div>
         </div>
     </div>
@@ -691,7 +863,8 @@
         <div class="dc-circle">
             <svg viewBox="0 0 36 36" class="dc-svg">
                 <path class="dc-bg" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" />
-                <path class="dc-fill" stroke-dasharray="0, 100" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" />
+                <path class="dc-fill" stroke-dasharray="0, 100"
+                    d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" />
             </svg>
             <div class="dc-val" id="dc-val-text">0%</div>
         </div>
@@ -761,7 +934,7 @@
                 <span class="material-icons-round">area_chart</span> Eğim Grafiği
             </button>
         </div>
-        
+
         <!-- BÖLGE AYAR PANE (Yana Açılan Bölme) -->
         <div id="segment-config-modal" class="scm-inline-pane hidden">
             <div class="route-fab-sep"></div>
@@ -782,7 +955,8 @@
                 </div>
             </div>
             <button id="scm-apply" class="scm-btn-apply-inline">Uyla</button>
-            <button id="scm-close" class="scm-btn-close-inline" title="Kapat"><span class="material-icons-round">close</span></button>
+            <button id="scm-close" class="scm-btn-close-inline" title="Kapat"><span
+                    class="material-icons-round">close</span></button>
         </div>
     </div>
 
@@ -820,6 +994,7 @@
     <script src="OrbitControls.js"
         onerror="this.src='https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js'"></script>
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script src="https://unpkg.com/leaflet.markercluster@1.4.1/dist/leaflet.markercluster.js"></script>
     <script src="terrain3d.js"></script>
     <script src="i18n.js"></script>
     <script src="elevation-profile.js"></script>

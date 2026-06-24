@@ -65,29 +65,44 @@
         const totalKm = profileData[profileData.length - 1].km;
         const maxGrade = Math.max(...profileData.map(p => Math.abs(p.grade)));
 
-        // Total ascent / descent
+        // Total ascent / descent and Cut/Fill
         let ascent = 0, descent = 0;
+        let totalCut = 0, totalFill = 0;
+        
         for (let i = 1; i < profileData.length; i++) {
             const d = profileData[i].elev - profileData[i - 1].elev;
             if (d > 0) ascent += d; else descent += Math.abs(d);
+            
+            if (profileData[i].road_elev !== undefined) {
+                // difference in elevation
+                const diff = profileData[i].elev - profileData[i].road_elev;
+                // If terrain (elev) > road (road_elev) -> Cut (Yarma)
+                // If road (road_elev) > terrain (elev) -> Fill (Dolgu)
+                if (diff > 0.5) totalCut += diff;
+                else if (diff < -0.5) totalFill += Math.abs(diff);
+            }
         }
 
         statsEl.innerHTML = `
-            <span class="ep-stat-badge ep-blue">
+            <span class="ep-stat-badge ep-blue" title="Güzergah Uzunluğu">
                 <span class="material-icons-round">straighten</span>
                 ${totalKm.toFixed(1)} km
             </span>
-            <span class="ep-stat-badge ep-green">
-                <span class="material-icons-round">arrow_upward</span>
-                Min ${minE.toFixed(0)}m — Max ${maxE.toFixed(0)}m
+            <span class="ep-stat-badge ep-green" title="Min/Max Zemin Kotu">
+                <span class="material-icons-round">terrain</span>
+                ${minE.toFixed(0)}m — ${maxE.toFixed(0)}m
             </span>
-            <span class="ep-stat-badge ep-green">
-                <span class="material-icons-round">trending_up</span>
-                ↑${ascent.toFixed(0)}m  ↓${descent.toFixed(0)}m
-            </span>
-            <span class="ep-stat-badge ${maxGrade > 12 ? 'ep-red' : maxGrade > 6 ? '' : 'ep-green'}">
+            <span class="ep-stat-badge ${maxGrade > 12 ? 'ep-red' : maxGrade > 6 ? '' : 'ep-green'}" title="Maksimum Eğim">
                 <span class="material-icons-round">speed</span>
                 Maks %${maxGrade.toFixed(1)}
+            </span>
+            <span class="ep-stat-badge" style="background:rgba(239,68,68,0.1); color:#ef4444;" title="Tahmini Toplam Yarma">
+                <span class="material-icons-round">south_west</span>
+                Yarma ${totalCut.toFixed(0)}m
+            </span>
+            <span class="ep-stat-badge" style="background:rgba(16,185,129,0.1); color:#10b981;" title="Tahmini Toplam Dolgu">
+                <span class="material-icons-round">north_east</span>
+                Dolgu ${totalFill.toFixed(0)}m
             </span>
         `;
     }
@@ -185,16 +200,29 @@
             ctx.fill();
         }
 
-        // ── ELEVATION LINE ──
+        // ── ELEVATION LINE (TERRAIN) ──
         ctx.beginPath();
         ctx.moveTo(xOf(profileData[0].km), yOf(profileData[0].elev));
         for (let i = 1; i < profileData.length; i++) {
             ctx.lineTo(xOf(profileData[i].km), yOf(profileData[i].elev));
         }
-        ctx.strokeStyle = lineColor;
-        ctx.lineWidth = 2;
+        ctx.strokeStyle = isDark ? 'rgba(255,255,255,0.4)' : 'rgba(0,0,0,0.3)'; // Terrain line is greyish
+        ctx.lineWidth = 1.5;
         ctx.lineJoin = 'round';
         ctx.stroke();
+
+        // ── ROAD ELEVATION LINE (PROJECT) ──
+        if (profileData[0].road_elev !== undefined) {
+            ctx.beginPath();
+            ctx.moveTo(xOf(profileData[0].km), yOf(profileData[0].road_elev));
+            for (let i = 1; i < profileData.length; i++) {
+                ctx.lineTo(xOf(profileData[i].km), yOf(profileData[i].road_elev));
+            }
+            ctx.strokeStyle = isDark ? '#ef4444' : '#dc2626'; // Road line is red
+            ctx.lineWidth = 2.5;
+            ctx.lineJoin = 'round';
+            ctx.stroke();
+        }
 
         // ── GRADE LINE (optional) ──
         if (showGrade && profileData.length > 1) {
@@ -300,10 +328,20 @@
         if (gradeAbs > 8) { gradeClass = 'steep'; gradeLabel = 'Dik'; }
         else if (gradeAbs > 3) { gradeClass = 'moderate'; gradeLabel = 'Orta'; }
 
+        let cfText = "";
+        if (closest.road_elev !== undefined) {
+            const diff = closest.elev - closest.road_elev;
+            if (diff > 0.5) cfText = `<div style="color:#ef4444;">Yarma: <b>${diff.toFixed(1)} m</b></div>`;
+            else if (diff < -0.5) cfText = `<div style="color:#10b981;">Dolgu: <b>${Math.abs(diff).toFixed(1)} m</b></div>`;
+            else cfText = `<div style="color:#a8a29e;">Tesviye (~0 m)</div>`;
+        }
+
         tooltip.innerHTML = `
             <div><b>KM ${closest.km.toFixed(2)}</b></div>
-            <div>Yükseklik: <b>${closest.elev.toFixed(1)} m</b></div>
-            <div>Eğim: <span class="ep-tt-grade ${gradeClass}">%${closest.grade.toFixed(1)} (${gradeLabel})</span></div>
+            <div>Arazi Kotu: <b>${closest.elev.toFixed(1)} m</b></div>
+            ${closest.road_elev !== undefined ? `<div>Proje Kotu: <b style="color:#ef4444;">${closest.road_elev.toFixed(1)} m</b></div>` : ''}
+            ${cfText}
+            <div style="margin-top:4px; border-top:1px solid rgba(255,255,255,0.1); padding-top:4px;">Yol Eğimi: <span class="ep-tt-grade ${gradeClass}">%${closest.grade.toFixed(1)} (${gradeLabel})</span></div>
         `;
         tooltip.style.display = 'block';
 

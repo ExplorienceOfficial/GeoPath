@@ -107,16 +107,16 @@ def detect_structures(route, layers, bounds, grid_size):
         slope_val = float(slope_layer[y, x]) if slope_layer is not None else 0
 
         # ── KÖPRÜ (Poz 21.xxx) ──
-        if hydro_val > 0.7:
+        if hydro_val > 0.0:
             if not any(abs(s["lat"] - lat) < 0.005 and s["type"] == "bridge" for s in structures):
-                length_m = int(hydro_val * 400 + 50)
+                length_m = int(max(hydro_val, 0.2) * 400 + 50)
                 structures.append({
                     "type": "bridge", "icon": "🌉", "title": "Köprü (Poz 21.xxx)",
                     "lat": lat, "lng": lng,
                     "km": round(i / len(coords) * route.get("distance_km", 0), 1),
                     "length_m": length_m,
                     "cost_million_tl": round(length_m / 1000.0 * 400.0, 1),
-                    "reason": "KGM Standart §2.4: Su geçişi sanat yapısı zorunluluğu",
+                    "reason": "KGM Standart §2.4: Su geçişi sanat yapısı zorunluluğu (Dere = %100 Köprü)",
                     "construction_months": round(length_m / 1000.0 * BRIDGE_MONTHS_PER_KM, 1),
                 })
 

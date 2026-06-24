@@ -6078,3 +6078,207 @@ select.styled-select option {
     letter-spacing: 0.8px;
     margin-top: 2px;
 }
+
+/* AI WIZARD STYLES */
+.aiw-q-card {
+    background: var(--card);
+    border: 1px solid var(--brd);
+    border-radius: 12px;
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+.aiw-q-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 700;
+    font-size: 14px;
+    color: var(--t1);
+}
+.aiw-q-head .material-icons-round { color: var(--pri); }
+.aiw-q-text {
+    font-size: 12px;
+    color: var(--t2);
+    line-height: 1.5;
+}
+.aiw-options {
+    display: flex;
+    gap: 8px;
+}
+.aiw-opt-btn {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    padding: 12px 8px;
+    background: var(--inp);
+    border: 1px solid var(--brd);
+    border-radius: 8px;
+    color: var(--t2);
+    cursor: pointer;
+    transition: var(--tr);
+}
+.aiw-opt-btn:hover { background: var(--hov); }
+.aiw-opt-btn.selected {
+    background: var(--pris);
+    border-color: var(--pri);
+    color: var(--pri);
+}
+.aiw-opt-btn .material-icons-round { font-size: 24px; }
+.aiw-opt-btn span { font-size: 11px; font-weight: 600; text-align: center; }
+.aiw-skip-btn {
+    border-style: dashed !important;
+    opacity: 0.6;
+}
+.aiw-skip-btn:hover { opacity: 1; }
+.aiw-skip-btn.selected {
+    background: var(--inp);
+    border-color: var(--t3);
+    color: var(--t3);
+    opacity: 1;
+}
+
+/* ═══ YENİ GEO-MODAL (Uygulama Temasına Uygun Merkez Modallar) ═══ */
+.geo-modal-overlay {
+    position: fixed;
+    top: 0; left: 0; right: 0; bottom: 0;
+    background: rgba(0, 0, 0, 0.5);
+    backdrop-filter: blur(4px);
+    z-index: 10005;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    animation: fadeIn 0.2s ease;
+}
+.geo-modal-overlay.hidden {
+    display: none !important;
+}
+.geo-modal {
+    background: var(--bg-card);
+    border: 1px solid var(--brd);
+    border-radius: 16px;
+    box-shadow: 0 20px 60px rgba(0,0,0,0.3);
+    width: 480px;
+    max-width: 90vw;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    animation: scaleUpModal 0.3s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+}
+@keyframes scaleUpModal {
+    from { opacity: 0; transform: scale(0.9) translateY(20px); }
+    to { opacity: 1; transform: scale(1) translateY(0); }
+}
+.geo-modal-wide {
+    width: 700px;
+}
+.geo-modal-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 16px 20px;
+    border-bottom: 1px solid var(--brd);
+    background: var(--fp-bg);
+}
+.geo-modal-title {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+.geo-modal-title .material-icons-round {
+    font-size: 24px;
+}
+.geo-modal-title h3 {
+    font-size: 16px;
+    font-weight: 700;
+    color: var(--t1);
+    margin: 0;
+}
+.geo-modal-title p {
+    font-size: 12px;
+    color: var(--t3);
+    margin: 2px 0 0 0;
+    font-weight: 500;
+}
+.geo-modal-close {
+    width: 32px; height: 32px;
+    border-radius: 8px;
+    border: none;
+    background: var(--inp);
+    color: var(--t2);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: var(--tr);
+}
+.geo-modal-close:hover {
+    background: rgba(239, 68, 68, 0.1);
+    color: #ef4444;
+}
+.geo-modal-body {
+    padding: 24px;
+    max-height: 70vh;
+    overflow-y: auto;
+    color: var(--t1);
+    background: var(--bg);
+}
+.geo-modal-footer {
+    padding: 16px 20px;
+    border-top: 1px solid var(--brd);
+    background: var(--fp-bg);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+}
+.geo-action-card {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    padding: 16px;
+    border: 1px solid var(--brd);
+    border-radius: 12px;
+    background: var(--card);
+    cursor: pointer;
+    transition: var(--tr);
+    text-align: left;
+    width: 100%;
+    box-sizing: border-box;
+}
+.geo-action-card:hover {
+    border-color: var(--pri);
+    box-shadow: 0 4px 16px var(--pris);
+    transform: translateY(-2px);
+    background: var(--inp);
+}
+.geo-action-card .ac-icon {
+    width: 48px;
+    height: 48px;
+    border-radius: 12px;
+    background: var(--bg);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+}
+.geo-action-card .ac-icon .material-icons-round {
+    font-size: 28px;
+}
+.geo-action-content {
+    flex: 1;
+}
+.geo-action-content h4 {
+    margin: 0 0 4px 0;
+    font-size: 15px;
+    font-weight: 700;
+    color: var(--t1);
+}
+.geo-action-content p {
+    margin: 0;
+    font-size: 12px;
+    color: var(--t3);
+    line-height: 1.4;
+}

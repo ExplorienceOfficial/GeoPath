@@ -147,6 +147,14 @@ def fetch_osm_features(bounds, grid_size, progress_cb=None):
       way["landuse"="retail"]({bbox});
       node["place"~"city|town|village|hamlet"]({bbox});
 
+      // ━━━ ÖZEL VE KAMU ALANLARI (YASAK BÖLGELER) ━━━
+      way["landuse"~"institutional|military|education|cemetery|religious"]({bbox});
+      way["amenity"~"university|college|school|hospital|prison|police|clinic|kindergarten"]({bbox});
+      way["military"]({bbox});
+      relation["military"]({bbox});
+      relation["landuse"~"military|education|institutional"]({bbox});
+      relation["amenity"~"university|hospital"]({bbox});
+
       // ━━━ ORMAN VE BİTKİ ÖRTÜSÜ ━━━
       way["landuse"="forest"]({bbox});
       way["natural"="wood"]({bbox});
@@ -212,15 +220,18 @@ def fetch_osm_features(bounds, grid_size, progress_cb=None):
     landcover = np.zeros((gs, gs), dtype=np.float64)  # CORINE arazi sınıfı
     flood_risk = np.zeros((gs, gs), dtype=np.float64)  # Taşkın riski
     road_network = np.zeros((gs, gs), dtype=np.float64)  # Mevcut yol ağı
+    restricted = np.zeros((gs, gs), dtype=np.float64)  # Askeri/Kamu yasak bölgeler
 
     water_count = 0
     settle_count = 0
+    restricted_count = 0
     veg_count = 0
     farm_count = 0
     protected_count = 0
     road_count = 0
     bridge_list = []
     tunnel_list = []
+    restricted_polygons = []
 
     for elem in elements:
         tags = elem.get("tags", {})
@@ -253,6 +264,20 @@ def fetch_osm_features(bounds, grid_size, progress_cb=None):
         is_building = "building" in tags or tags.get("landuse") in ("residential", "commercial", "industrial", "retail")
         place_type = tags.get("place", "")
         if is_building or place_type in ("city", "town", "village", "hamlet"): settle_count += 1
+        
+        is_restricted = (
+            tags.get("landuse") in ("institutional", "military", "education", "cemetery", "religious") or
+            tags.get("amenity") in ("university", "college", "school", "hospital", "prison", "police", "clinic", "kindergarten") or
+            "military" in tags
+        )
+        if is_restricted:
+            restricted_count += 1
+            name = tags.get("name", tags.get("amenity", tags.get("landuse", "Özel/Kamu Alanı")))
+            restricted_polygons.append({
+                "name": name,
+                "type": "restricted",
+                "coords": [{"lat": p[0], "lng": p[1]} for p in points]
+            })
         
         is_forest = tags.get("landuse") == "forest" or tags.get("natural") == "wood"
         is_scrub = tags.get("natural") in ("scrub", "grassland", "heath")
@@ -307,8 +332,11 @@ def fetch_osm_features(bounds, grid_size, progress_cb=None):
                 _apply_influence(flood_risk, y, x, radius=12, intensity=0.9)
 
             # ── Binalar ve yerleşim → Kamulaştırma katmanı ──
-            if is_building:
-                _apply_influence(settlement, y, x, radius=4, intensity=0.7)
+            if is_restricted:
+                # Yasak/Özel alanlar çok güçlü bir intensity'ye sahip olmalı
+                _apply_influence(restricted, y, x, radius=6, intensity=1.0)
+            elif is_building:
+                _apply_influence(settlement, y, x, radius=6, intensity=1.0)
             elif place_type in ("city", "town", "village", "hamlet"):
                 pop_radius = {"city": 20, "town": 12, "village": 6, "hamlet": 3}
                 r = pop_radius.get(place_type, 5)
@@ -358,7 +386,7 @@ def fetch_osm_features(bounds, grid_size, progress_cb=None):
                 _apply_influence(road_network, y, x, radius=2, intensity=0.5) # Köy Yolu
 
     # Normalize (0-1 aralığına sığdır)
-    for layer in (hydrology, settlement, vegetation, landcover, flood_risk, road_network):
+    for layer in (hydrology, settlement, vegetation, landcover, flood_risk, road_network, restricted):
         mx = layer.max()
         if mx > 1:
             layer /= mx
@@ -366,7 +394,7 @@ def fetch_osm_features(bounds, grid_size, progress_cb=None):
     if progress_cb:
         progress_cb("🗺️ OSM + CORINE verileri işlendi")
 
-    print(f"[OSM] ✓ Su: {water_count} | Yerleşim: {settle_count} | "
+    print(f"[OSM] ✓ Su: {water_count} | Yerleşim: {settle_count} | Özel/Kamu Alanı: {restricted_count} | "
           f"Bitki: {veg_count} | Tarım: {farm_count} | Koruma: {protected_count} | "
           f"Yol: {road_count} | Köprü: {len(bridge_list)} | Tünel: {len(tunnel_list)}")
 
@@ -377,6 +405,8 @@ def fetch_osm_features(bounds, grid_size, progress_cb=None):
         "landcover": np.clip(landcover, 0, 1),
         "flood_risk": np.clip(flood_risk, 0, 1),
         "road_network": np.clip(road_network, 0, 1),
+        "restricted": np.clip(restricted, 0, 1),
+        "restricted_polygons": restricted_polygons,
         "bridges": bridge_list,
         "tunnels": tunnel_list,
     }

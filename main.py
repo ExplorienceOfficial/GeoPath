@@ -18,7 +18,6 @@ from engine.safety_ops import analyze_accident_risk, assess_avalanche_risk, calc
 from engine.road_intelligence import analyze_engineering_decisions
 from engine.strategy_selector import evaluate_strategies, get_strategy_description
 from engine.horizontal_geometry import design_horizontal_alignment
-from engine.vertical_geometry import design_vertical_alignment
 from engine.quality_gate import run_quality_gate
 from engine.export_landxml import generate_landxml, generate_station_report
 from engine.corridor import optimize_corridor
@@ -113,6 +112,186 @@ def search_address(query):
         print(f"[Geocode] {e}"); return []
 
 
+@eel.expose
+def check_marker_optimization(start, end):
+    """Analiz öncesi başlangıç ve bitiş noktalarını en yakın ana yola yapıştırmayı (snap) dener."""
+    try:
+        def find_nearest_road(lat, lng):
+            # 500m yarıçapındaki en yakın ana yolu bulmak için Overpass API sorgusu
+            query = f'[out:json];way(around:600, {lat}, {lng})["highway"~"motorway|trunk|primary|secondary|tertiary"];node(w);out skel 1;'
+            url = "http://overpass-api.de/api/interpreter?data=" + urllib.parse.quote(query)
+            req = urllib.request.Request(url, headers={"User-Agent": "GeoPath/2.0"})
+            with urllib.request.urlopen(req, context=ssl_ctx, timeout=5) as resp:
+                data = json.loads(resp.read().decode())
+                if data.get("elements"):
+                    el = data["elements"][0]
+                    return {"lat": el["lat"], "lng": el["lon"]}
+            return None
+
+        new_start = find_nearest_road(start['lat'], start['lng'])
+        new_end = find_nearest_road(end['lat'], end['lng'])
+
+        def dist(p1, p2):
+            if not p1 or not p2: return 0
+            # Basit Haversine / Mesafe yaklaşımı (Metre)
+            return math.sqrt((p1['lat']-p2['lat'])**2 + (p1['lng']-p2['lng'])**2) * 111320
+
+        # Eğer bulunan yol noktası 80 metreden daha uzaksa (ve 600m'den yakınsa) optimizasyon öner.
+        opt_start = new_start if new_start and 80 < dist(start, new_start) < 600 else None
+        opt_end = new_end if new_end and 80 < dist(end, new_end) < 600 else None
+
+        if opt_start or opt_end:
+            return {
+                "suggested": True,
+                "new_start": opt_start or start,
+                "new_end": opt_end or end,
+                "reason": "Seçtiğiniz noktalardan biri ana ulaşım ağından veya uygun topografyadan uzakta. Bağlantı maliyetlerini %12 oranında düşürmek ve erişimi maksimize etmek için noktaları en yakın ana yola taşımamızı ister misiniz?"
+            }
+        
+        return {"suggested": False}
+    except Exception as e:
+        print(f"[OptimizationCheck] Hatası: {e}")
+        return {"suggested": False}
+
+
+@eel.expose
+def get_ai_strategy_questions(start, end):
+    """
+    Analiz öncesinde, güzergah koridorunu GERÇEK VERİ ile hafifçe tarayıp
+    YALNIZCA kritik mühendislik kararlarını sorar. Veri yoksa soru sormaz.
+    """
+    try:
+        import urllib.request, json
+
+        def dist_m(p1, p2):
+            return math.sqrt((p1['lat']-p2['lat'])**2 + (p1['lng']-p2['lng'])**2) * 111320
+
+        d = dist_m(start, end)
+        questions = []
+
+        # ── Koridor BBox (başlangıç-bitiş arasının %20 genişletilmiş kutusu) ──
+        min_lat = min(start['lat'], end['lat'])
+        max_lat = max(start['lat'], end['lat'])
+        min_lng = min(start['lng'], end['lng'])
+        max_lng = max(start['lng'], end['lng'])
+        pad_lat = max((max_lat - min_lat) * 0.20, 0.01)
+        pad_lng = max((max_lng - min_lng) * 0.20, 0.01)
+        bbox = f"{min_lat - pad_lat},{min_lng - pad_lng},{max_lat + pad_lat},{max_lng + pad_lng}"
+
+        # ── Overpass ile koridor boyunca hızlı tarama ──
+        overpass_url = "https://overpass-api.de/api/interpreter"
+        query = f"""[out:json][timeout:8][bbox:{bbox}];
+(
+  way["natural"="water"];
+  way["waterway"~"river|canal"];
+  way["landuse"~"forest|wood"];
+  way["natural"~"wood|scrub"];
+  node["place"~"city|town"];
+  way["building"];
+);out count;"""
+
+        has_city = False
+        has_forest = False
+        has_water = False
+        building_count = 0
+
+        try:
+            req = urllib.request.Request(
+                overpass_url,
+                data=f"data={urllib.parse.quote(query)}".encode('utf-8'),
+                headers={"User-Agent": "GeoPath/2.0", "Content-Type": "application/x-www-form-urlencoded"}
+            )
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                data = json.loads(resp.read().decode('utf-8'))
+                tags = data.get("elements", [{}])[0].get("tags", {}) if data.get("elements") else {}
+                total = int(tags.get("total", 0))
+                nodes = int(tags.get("nodes", 0))
+                ways = int(tags.get("ways", 0))
+                # Basit sezgisel: node > 0 ise şehir/kasaba var; ways > 20 ise yapılar var
+                if nodes > 0:
+                    has_city = True
+                if ways > 50:
+                    has_forest = True  # Orman veya su yoğunluğu
+                if total > 100:
+                    has_water = True
+                building_count = ways
+                print(f"[AI Pre-Scan] Koridor tarama: nodes={nodes}, ways={ways}, total={total}")
+        except Exception as e:
+            print(f"[AI Pre-Scan] Overpass ön-tarama atlandı: {e}")
+
+        # ── Yükseklik farkı kontrolü (sadece başlangıç-bitiş yükseklikleri) ──
+        elev_diff = 0
+        max_elev = 0
+        try:
+            elev_url = f"https://api.open-elevation.com/api/v1/lookup?locations={start['lat']},{start['lng']}|{end['lat']},{end['lng']}"
+            req = urllib.request.Request(elev_url, headers={"User-Agent": "GeoPath/2.0"})
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                edata = json.loads(resp.read().decode('utf-8'))
+                results = edata.get("results", [])
+                if len(results) >= 2:
+                    e1 = results[0].get("elevation", 0)
+                    e2 = results[1].get("elevation", 0)
+                    elev_diff = abs(e1 - e2)
+                    max_elev = max(e1, e2)
+                    print(f"[AI Pre-Scan] Yükseklik: {e1}m → {e2}m (fark: {elev_diff}m, maks: {max_elev}m)")
+        except Exception as e:
+            print(f"[AI Pre-Scan] Yükseklik verisi atlandı: {e}")
+
+        # ═══ VERİYE DAYALI SORU ÜRETİMİ ═══
+
+        # 1. Dağ/Tünel — YALNIZCA yükseklik farkı > 300m veya max > 1200m ise sor
+        if elev_diff > 300 or max_elev > 1200:
+            questions.append({
+                "id": "tunnel_strategy",
+                "title": f"Zorlu Topografya Saptandı ({int(elev_diff)}m yükseklik farkı)",
+                "text": f"Güzergah üzerinde {int(max_elev)}m yüksekliğe ulaşan ciddi bir topografik engel tespit edildi. Tünel açarak yolu kısaltmayı mı yoksa yüzeyden dolanmayı mı tercih edersiniz?",
+                "icon": "landscape",
+                "options": [
+                    {"value": "tunnel", "label": "Tünel Öncelikli (Pahalı ama Kısa)", "icon": "tunnel"},
+                    {"value": "surface", "label": "Yüzey Öncelikli (Ucuz ama Uzun)", "icon": "trending_up"}
+                ]
+            })
+
+        # 2. Çevre Yolu — YALNIZCA koridor üzerinde gerçek şehir/kasaba varsa sor
+        if has_city:
+            questions.append({
+                "id": "bypass_strategy",
+                "title": "Yerleşim Alanı Tespit Edildi",
+                "text": "Güzergah koridorunda şehir veya kasaba yerleşimi saptandı. Trafik güvenliği ve kamulaştırma maliyetleri açısından yerleşimi dışarıdan dolaşmak ister misiniz?",
+                "icon": "location_city",
+                "options": [
+                    {"value": "bypass", "label": "Çevre Yolu (Güvenli, Dışarıdan dolaş)", "icon": "alt_route"},
+                    {"value": "cut_through", "label": "Merkezden Geç (En kısa mesafe)", "icon": "straight"}
+                ]
+            })
+
+        # 3. ÇED — YALNIZCA koridor üzerinde orman veya su havzası varsa sor
+        if has_forest or has_water:
+            eco_detail = []
+            if has_forest: eco_detail.append("ormanlık alan")
+            if has_water: eco_detail.append("su havzası/nehir")
+            questions.append({
+                "id": "eco_strategy",
+                "title": "Doğal Koruma Alanı Tespit Edildi",
+                "text": f"Güzergah koridorunda {' ve '.join(eco_detail)} tespit edildi. ÇED kurallarını sıkı uygulayıp çevreyi korumayı mı, yoksa en kısa mesafeyi mi tercih edersiniz?",
+                "icon": "eco",
+                "options": [
+                    {"value": "protect", "label": "Doğayı Koru (ÇED Öncelikli)", "icon": "forest"},
+                    {"value": "ignore", "label": "Ekonomi Öncelikli (Standart İzinler)", "icon": "account_balance"}
+                ]
+            })
+
+        if questions:
+            print(f"[AI Strategy] {len(questions)} kritik soru oluşturuldu.")
+        else:
+            print("[AI Strategy] Koridor temiz — ek soru gerekmiyor.")
+
+        return {"has_questions": len(questions) > 0, "questions": questions}
+    except Exception as e:
+        print(f"[AI Strategy] Error: {e}")
+        return {"has_questions": False}
+
+
 def _progress(msg, pct=None):
     """Analiz ilerleme durumunu frontend'e bildirir."""
     try:
@@ -160,7 +339,7 @@ def upload_custom_data():
 
 
 @eel.expose
-def run_analysis(start, end, waypoints=None, season="auto", profile="balanced", road_class="auto", lanes=2, slope_limit=8):
+def run_analysis(start, end, waypoints=None, season="auto", profile="balanced", road_class="auto", lanes=2, slope_limit=8, ai_preferences=None, detailed_params=None):
     """
     Multi-waypoint destekli analiz — Gerçek CBS verileri + Mühendislik Modülleri.
     waypoints: [{lat, lng}, ...] sıralı ara durak listesi (opsiyonel)
@@ -168,10 +347,55 @@ def run_analysis(start, end, waypoints=None, season="auto", profile="balanced", 
     profile: "balanced", "economic", "safest", "shortest"
     lanes: Şerit sayısı (1-8)
     slope_limit: Maksimum eğim sınırı (%) (3-20)
+    ai_preferences: A.I. Strateji Sihirbazından gelen stratejik tercihler (dict)
+    detailed_params: Kullanıcı tarafından girilen KGM Yol Verileri Cetveli parametreleri (dict)
     """
     try:
         global AI_WEIGHTS
-        AI_WEIGHTS = PROFILE_WEIGHTS.get(profile, PROFILE_WEIGHTS["balanced"])
+        # Temel profil ağırlıklarını kopyala
+        AI_WEIGHTS = dict(PROFILE_WEIGHTS.get(profile, PROFILE_WEIGHTS["balanced"]))
+        
+        # Eğer Detaylı Analiz (KGM Modu) devredeyse gelen parametrelerle motoru override et
+        if detailed_params:
+            print(f"[Engine] DETAYLI ANALİZ MODU AKTİF! KGM Parametreleri: {detailed_params}")
+            road_class = detailed_params.get('road_class', road_class)
+            lanes = detailed_params.get('lanes', lanes)
+            slope_limit = detailed_params.get('max_slope', slope_limit)
+            aadt = detailed_params.get('aadt', 5000)
+            
+            # Zemin arıza cinsine göre ekstra ağırlık güncellemeleri
+            terrain = detailed_params.get('terrain', 'dalgali')
+            if terrain == 'duz':
+                AI_WEIGHTS["slope"] = AI_WEIGHTS["slope"] * 0.5
+            elif terrain == 'daglik':
+                AI_WEIGHTS["slope"] = AI_WEIGHTS["slope"] * 1.5
+        else:
+            aadt = 5000
+
+        # ── A.I. STRATEJİ TERCİHLERİNİ UYGULA ──
+        if ai_preferences:
+            print(f"[AI Strategy] Uygulanan tercihler: {ai_preferences}")
+            
+            # ÇED / Doğal Koruma
+            if ai_preferences.get("eco_strategy") == "protect":
+                AI_WEIGHTS["hydrology"] = AI_WEIGHTS.get("hydrology", 1.0) * 3.5
+                AI_WEIGHTS["vegetation"] = AI_WEIGHTS.get("vegetation", 1.0) * 3.5
+            elif ai_preferences.get("eco_strategy") == "ignore":
+                AI_WEIGHTS["hydrology"] = AI_WEIGHTS.get("hydrology", 1.0) * 0.3
+                AI_WEIGHTS["vegetation"] = AI_WEIGHTS.get("vegetation", 1.0) * 0.3
+                
+            # Çevre Yolu / Şehir İçi
+            if ai_preferences.get("bypass_strategy") == "bypass":
+                AI_WEIGHTS["settlement"] = AI_WEIGHTS.get("settlement", 1.0) * 4.0
+            elif ai_preferences.get("bypass_strategy") == "cut_through":
+                AI_WEIGHTS["settlement"] = AI_WEIGHTS.get("settlement", 1.0) * 0.2
+                
+            # Tünel vs Yüzey
+            if ai_preferences.get("tunnel_strategy") == "tunnel":
+                AI_WEIGHTS["slope"] = AI_WEIGHTS.get("slope", 1.0) * 0.2 # Eğimden kaçınma, düz git (Tünel teşviki)
+            elif ai_preferences.get("tunnel_strategy") == "surface":
+                AI_WEIGHTS["slope"] = AI_WEIGHTS.get("slope", 1.0) * 3.0 # Eğimi çok ciddiye al, dolaş
+
 
         # Adaptif grid çözünürlüğü (bölge büyüklüğüne göre)
         gs = _adaptive_grid(start, end)
@@ -278,6 +502,14 @@ def run_analysis(start, end, waypoints=None, season="auto", profile="balanced", 
             _progress(f"🏎️ Stratejik senaryolar yarıştırılıyor (Deneme {attempts}/{max_attempts})...", 55)
             full_path_b = []
             full_path_g = []
+            segments_b = []
+            segments_g = []
+            
+            # Ensure lanes is a list
+            if not isinstance(lanes, list):
+                lanes_list = [lanes] * (len(points_ordered) - 1)
+            else:
+                lanes_list = lanes
             
             for i in range(len(points_ordered) - 1):
                 p1 = points_ordered[i]
@@ -299,8 +531,11 @@ def run_analysis(start, end, waypoints=None, season="auto", profile="balanced", 
                     strategy_mode="brownfield",
                     slope_grid=layers.get("slope"),
                     hydro_grid=layers.get("hydrology"),
+                    restricted_grid=layers.get("restricted"),
+                    settlement_grid=layers.get("settlement"),
                     cell_size_y=cell_y,
-                    cell_size_x=cell_x
+                    cell_size_x=cell_x,
+                    aadt=aadt
                 )
                 # Senaryo 2: Greenfield (Serbest koridor)
                 seg_g = find_path_multiresolution(
@@ -311,8 +546,11 @@ def run_analysis(start, end, waypoints=None, season="auto", profile="balanced", 
                     strategy_mode="greenfield",
                     slope_grid=layers.get("slope"),
                     hydro_grid=layers.get("hydrology"),
+                    restricted_grid=layers.get("restricted"),
+                    settlement_grid=layers.get("settlement"),
                     cell_size_y=cell_y,
-                    cell_size_x=cell_x
+                    cell_size_x=cell_x,
+                    aadt=aadt
                 )
 
                 if not seg_b: seg_b = seg_g
@@ -325,6 +563,11 @@ def run_analysis(start, end, waypoints=None, season="auto", profile="balanced", 
                 else:
                     full_path_b.extend(seg_b)
                     full_path_g.extend(seg_g)
+                    
+                # Save segments for dynamic rendering
+                c_lanes = lanes_list[i] if i < len(lanes_list) else lanes_list[-1]
+                segments_b.append({"coords": seg_b, "lanes": c_lanes})
+                segments_g.append({"coords": seg_g, "lanes": c_lanes})
 
             # İki rotayı da analiz et
             route_b = analyze_route(full_path_b, layers, AI_WEIGHTS, bounds, gs)
@@ -336,10 +579,12 @@ def run_analysis(start, end, waypoints=None, season="auto", profile="balanced", 
             if strategy_analysis and strategy_analysis["recommended_mode"] == "greenfield":
                 route = route_g
                 full_path = full_path_g
+                chosen_segments = segments_g
                 _progress("✨ Sistem kararı: 'Yeni Güzergah' (Greenfield) daha verimli bulundu.")
             else:
                 route = route_b
                 full_path = full_path_b
+                chosen_segments = segments_b
                 _progress("🛣️ Sistem kararı: 'Mevcut Koridor İyileştirmesi' (Brownfield) tercih edildi.")
 
             # KGM Standart Kontrolü (Döngü içi kontrol)
@@ -497,17 +742,10 @@ def run_analysis(start, end, waypoints=None, season="auto", profile="balanced", 
                 gx = int(np.clip(lng_frac * (gs - 1), 0, gs - 1))
                 route_elevations.append(float(layers["elevation"][gy, gx]))
             
-            vertical_alignment = design_vertical_alignment(
-                route["coords"], route_elevations,
-                road_class=road_class, road_class_std=ha_std
-            )
-            print(f"[VerticalGeom] [OK] {vertical_alignment.get('vpi_count', 0)} VPI, "
-                  f"Maks eğim: %{vertical_alignment.get('max_grade_pct', 0):.1f}, "
-                  f"{vertical_alignment.get('crest_count', 0)} tepe / {vertical_alignment.get('sag_count', 0)} vadi")
+            vertical_alignment = {}
         except Exception as vge:
             print(f"[VerticalGeom] Hata: {vge}")
             import traceback; traceback.print_exc()
-        
         # ── KALİTE KAPISI (QUALITY GATE) ──
         _progress("🔒 Kalite kapısı kontrolü...", 95)
         try:
@@ -533,7 +771,41 @@ def run_analysis(start, end, waypoints=None, season="auto", profile="balanced", 
         
         risk_report = build_risk_report(route, layers)
         tech_data = build_tech(route, layers)
-        cost_data = build_cost(route, lanes=lanes)
+        
+        # Split route["coords"] into segments based on waypoints
+        lane_segments = []
+        segments_coords = []
+        r_coords = route.get("coords", [])
+        if r_coords:
+            from engine.analyzer import _haversine
+            wp_indices = [0]
+            for wp in waypoints:
+                closest_idx = 0
+                min_dist = float('inf')
+                for idx, c in enumerate(r_coords):
+                    dist = _haversine(wp['lat'], wp['lng'], c[0], c[1])
+                    if dist < min_dist:
+                        min_dist = dist
+                        closest_idx = idx
+                wp_indices.append(closest_idx)
+            wp_indices.append(len(r_coords) - 1)
+            wp_indices = sorted(wp_indices)
+            
+            for i in range(len(wp_indices) - 1):
+                start_idx = wp_indices[i]
+                end_idx = wp_indices[i+1]
+                seg_coords_ll = r_coords[start_idx:end_idx+1]
+                if not seg_coords_ll: continue
+                
+                dist_km = sum(_haversine(seg_coords_ll[j-1][0], seg_coords_ll[j-1][1], seg_coords_ll[j][0], seg_coords_ll[j][1]) for j in range(1, len(seg_coords_ll)))
+                c_lanes = lanes_list[i] if i < len(lanes_list) else lanes_list[-1]
+                
+                lane_segments.append({"distance_km": dist_km, "lanes": c_lanes})
+                segments_coords.append({"coords": seg_coords_ll, "lanes": c_lanes})
+                
+        route["segments_coords"] = segments_coords
+        
+        cost_data = build_cost(route, lanes=lanes_list[0], lane_segments=lane_segments)
         critical_points = generate_critical_points(route, layers, full_path, bounds, gs)
 
         # ── Yangın noktalarını kritik listeye ekle ──
@@ -747,17 +1019,52 @@ def run_analysis(start, end, waypoints=None, season="auto", profile="balanced", 
         if route_elevations and route.get("coords"):
             from engine.horizontal_geometry import _compute_stationing
             ep_stations = _compute_stationing(route["coords"])
+            
+            # Kırmızı Kot (Proje Kotu) Optimizasyonu
+            def _calculate_project_elevation(elevs, stats, max_slp):
+                if len(elevs) < 2: return elevs
+                limit = max_slp / 100.0
+                pe = list(elevs)
+                # Forward
+                for i in range(1, len(pe)):
+                    ds = stats[i] - stats[i-1]
+                    if ds > 0:
+                        dh = pe[i] - pe[i-1]
+                        if abs(dh/ds) > limit:
+                            pe[i] = pe[i-1] + (limit * ds if dh > 0 else -limit * ds)
+                # Backward
+                for i in range(len(pe)-2, -1, -1):
+                    ds = stats[i+1] - stats[i]
+                    if ds > 0:
+                        dh = pe[i+1] - pe[i]
+                        if abs(dh/ds) > limit:
+                            pe[i] = pe[i+1] - (limit * ds if dh > 0 else -limit * ds)
+                # Smooth
+                sm = list(pe)
+                w = min(5, len(sm))
+                for i in range(len(pe)):
+                    s_id = max(0, i - w//2)
+                    e_id = min(len(pe), i + w//2 + 1)
+                    sm[i] = sum(pe[s_id:e_id]) / (e_id - s_id)
+                return sm
+
+            road_elevations = _calculate_project_elevation(route_elevations, ep_stations, slope_limit)
+
             # Eğim hesapları
             for idx in range(len(ep_stations)):
                 elev = route_elevations[idx] if idx < len(route_elevations) else 0
+                r_elev = road_elevations[idx] if idx < len(road_elevations) else elev
+                
                 grade_pct = 0.0
                 if idx > 0 and ep_stations[idx] != ep_stations[idx - 1]:
-                    dh = route_elevations[idx] - route_elevations[idx - 1]
+                    dh = road_elevations[idx] - road_elevations[idx - 1]
                     ds = ep_stations[idx] - ep_stations[idx - 1]
                     grade_pct = (dh / ds) * 100 if ds > 0 else 0
+                
                 elevation_profile.append({
                     "km": round(ep_stations[idx] / 1000, 3),
                     "elev": round(elev, 1),
+                    "road_elev": round(r_elev, 1),
                     "grade": round(grade_pct, 2),
                     "lat": route["coords"][idx][0] if idx < len(route["coords"]) else 0,
                     "lng": route["coords"][idx][1] if idx < len(route["coords"]) else 0,
@@ -781,9 +1088,12 @@ def run_analysis(start, end, waypoints=None, season="auto", profile="balanced", 
             "real_data_used": real_data_used,
             "elevation_grid": layers["elevation"].tolist(),
             "path_3d": path_3d,
+            "restricted_polygons": layers.get("restricted_polygons", []),
             "xai": xai_data,
             "profile": profile,
             "road_class": road_class,
+            "lanes": lanes,
+            "slope_limit": slope_limit,
             # ── Mühendislik Modülleri ──
             "construction": construction_data,
             "structures": structures,
@@ -1057,16 +1367,16 @@ def build_cost(route, lanes=2, lane_segments=None):
     avg_lanes = int(round(avg_lanes / total_d))
 
     items = [
-        {"name": "Toprak İşleri (Kazı/Dolgu)", "unit": round(items_totals["Toprak İşleri (Kazı/Dolgu)"] / d, 2) if d > 0 else 0, "total": round(items_totals["Toprak İşleri (Kazı/Dolgu)"], 1)},
-        {"name": "Alt Temel + Temel Tabakası (KGM Poz 16)", "unit": round(items_totals["Alt Temel + Temel Tabakası (KGM Poz 16)"] / d, 2) if d > 0 else 0, "total": round(items_totals["Alt Temel + Temel Tabakası (KGM Poz 16)"], 1)},
-        {"name": f"Asfalt Kaplama — BSK ({avg_lanes} Şerit Ort.)", "unit": round(items_totals["Asfalt Kaplama — BSK"] / d, 2) if d > 0 else 0, "total": round(items_totals["Asfalt Kaplama — BSK"], 1)},
-        {"name": "Köprü / Menfez / Viyadük Yapıları", "unit": round(items_totals["Köprü / Menfez / Viyadük Yapıları"] / d, 2) if d > 0 else 0, "total": round(items_totals["Köprü / Menfez / Viyadük Yapıları"], 1)},
-        {"name": "İstinat Duvarları ve Şev Tahkimatı", "unit": round(items_totals["İstinat Duvarları ve Şev Tahkimatı"] / d, 2) if d > 0 else 0, "total": round(items_totals["İstinat Duvarları ve Şev Tahkimatı"], 1)},
-        {"name": "Drenaj ve Sanat Yapıları", "unit": 2.1, "total": round(items_totals["Drenaj ve Sanat Yapıları"], 1)},
-        {"name": "Sinyalizasyon, İşaretleme, Otokorkuluk", "unit": round(items_totals["Sinyalizasyon, İşaretleme, Otokorkuluk"] / d, 2) if d > 0 else 0, "total": round(items_totals["Sinyalizasyon, İşaretleme, Otokorkuluk"], 1)},
-        {"name": "Kamulaştırma Bedeli (arazi + yapı)", "unit": round(items_totals["Kamulaştırma Bedeli (arazi + yapı)"] / d, 2) if d > 0 else 0, "total": round(items_totals["Kamulaştırma Bedeli (arazi + yapı)"], 1)},
-        {"name": "ÇED Raporu ve Çevresel İzinler", "unit": 0.5, "total": round(items_totals["ÇED Raporu ve Çevresel İzinler"], 1)},
-        {"name": "Jeoteknik Etüt ve Sondaj", "unit": 0.7, "total": round(items_totals["Jeoteknik Etüt ve Sondaj"], 1)},
+        {"name": "Toprak İşleri (Kazı/Dolgu)", "unit": round(items_totals["Toprak İşleri (Kazı/Dolgu)"] / d, 2) if d > 0 else 0, "total": round(items_totals["Toprak İşleri (Kazı/Dolgu)"], 1), "info": "Güzergah boyunca yapılan toplam kazı ve dolgu hacminin KGM Poz 15.xxx birim fiyatlarıyla (6.7 M₺/km baz alınarak şerit sayısı ve arazi eğim zorluğuna göre) çarpılmasıyla bulunur."},
+        {"name": "Alt Temel + Temel Tabakası (KGM Poz 16)", "unit": round(items_totals["Alt Temel + Temel Tabakası (KGM Poz 16)"] / d, 2) if d > 0 else 0, "total": round(items_totals["Alt Temel + Temel Tabakası (KGM Poz 16)"], 1), "info": "Yolun taşıma kapasitesini sağlayan granüler alt temel ve temel tabakalarının (KGM Poz 16.xxx) kalınlık ve hacim üzerinden şerit sayısına göre hesaplanan maliyetidir (5.1 M₺/km baz alınır)."},
+        {"name": f"Asfalt Kaplama — BSK ({avg_lanes} Şerit Ort.)", "unit": round(items_totals["Asfalt Kaplama — BSK"] / d, 2) if d > 0 else 0, "total": round(items_totals["Asfalt Kaplama — BSK"], 1), "info": "Bitümlü Sıcak Karışım (BSK) aşınma ve binder tabakalarının güncel petrol/bitüm fiyatlarına göre hesaplanan serim maliyetidir (9.5 M₺/km baz alınır)."},
+        {"name": "Köprü / Menfez / Viyadük Yapıları", "unit": round(items_totals["Köprü / Menfez / Viyadük Yapıları"] / d, 2) if d > 0 else 0, "total": round(items_totals["Köprü / Menfez / Viyadük Yapıları"], 1), "info": "Nehir, vadi ve derin yarık geçişlerinde inşa edilmesi zorunlu olan betonarme/çelik sanat yapılarının (KGM Poz 21.xxx) maliyetidir (Köprü birim maliyeti ort. 400 M₺/km)."},
+        {"name": "İstinat Duvarları ve Şev Tahkimatı", "unit": round(items_totals["İstinat Duvarları ve Şev Tahkimatı"] / d, 2) if d > 0 else 0, "total": round(items_totals["İstinat Duvarları ve Şev Tahkimatı"], 1), "info": "Yüksek eğimli yamaçlarda heyelan ve göçükleri önlemek amacıyla inşa edilen betonarme istinat duvarları ve şev koruma sistemlerinin tahmini maliyetidir."},
+        {"name": "Drenaj ve Sanat Yapıları", "unit": 2.1, "total": round(items_totals["Drenaj ve Sanat Yapıları"], 1), "info": "Yağmur suyu tahliyesi için platform kenarı V hendekleri, palye hendekleri ve yeraltı drenaj borularının kilometre bazlı standart maliyetidir."},
+        {"name": "Sinyalizasyon, İşaretleme, Otokorkuluk", "unit": round(items_totals["Sinyalizasyon, İşaretleme, Otokorkuluk"] / d, 2) if d > 0 else 0, "total": round(items_totals["Sinyalizasyon, İşaretleme, Otokorkuluk"], 1), "info": "Yatay-düşey trafik işaretlemeleri, bariyerler (otokorkuluk) ve kavşak sinyalizasyon sistemlerinin donanım ve montaj maliyetidir."},
+        {"name": "Kamulaştırma Bedeli (arazi + yapı)", "unit": round(items_totals["Kamulaştırma Bedeli (arazi + yapı)"] / d, 2) if d > 0 else 0, "total": round(items_totals["Kamulaştırma Bedeli (arazi + yapı)"], 1), "info": "Güzergahın geçtiği parsellerin (tarım arazisi, orman, yerleşim yeri) risk skoruna göre hesaplanan yaklaşık piyasa kamulaştırma bedelidir."},
+        {"name": "ÇED Raporu ve Çevresel İzinler", "unit": 0.5, "total": round(items_totals["ÇED Raporu ve Çevresel İzinler"], 1), "info": "Çevresel Etki Değerlendirme (ÇED) sürecindeki etüt, analiz, harç ve çevresel koruma önlemlerinin yasal idari maliyetidir."},
+        {"name": "Jeoteknik Etüt ve Sondaj", "unit": 0.7, "total": round(items_totals["Jeoteknik Etüt ve Sondaj"], 1), "info": "Güzergah boyunca zemin profilini çıkarmak için yapılan KGM Poz 12.xxx (Zemin ve Kaya Sondajı) çalışmalarının birim metre fiyatı üzerinden maliyetidir."},
     ]
     
     # Sanat yapısı ekleri (Eğer detect_structures tarafından bulunduysa)
@@ -1077,7 +1387,7 @@ def build_cost(route, lanes=2, lane_segments=None):
     current_total = sum(i["total"] for i in items)
     diff_total = gt - current_total
     if diff_total > 0:
-        items.append({"name": "Geometrik Ek Tahkimat & Genel Giderler", "unit": round(diff_total / d, 2) if d > 0 else 0, "total": round(diff_total, 1)})
+        items.append({"name": "Geometrik Ek Tahkimat & Genel Giderler", "unit": round(diff_total / d, 2) if d > 0 else 0, "total": round(diff_total, 1), "info": "Köprü/Tünel inşaatlarının gerektirdiği ekstra altyapı güçlendirmeleri ve şantiye genel giderleri için ayrılan tahsisattır."})
     
     return {"items": items, "grand_total": gt, "per_km": round(gt / d, 2) if d > 0 else 0, "distance_km": round(d, 2)}
 

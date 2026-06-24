@@ -87,6 +87,8 @@ def generate_layers(rows, cols, seed=None):
     if settlement.max() > 0:
         settlement = settlement / settlement.max()
 
+    restricted = (slope > 0.8).astype(float) | (hydrology > 0.7).astype(float)
+
     return {
         "elevation": elevation,
         "slope": slope,
@@ -94,5 +96,6 @@ def generate_layers(rows, cols, seed=None):
         "soil": soil,
         "hydrology": hydrology,
         "vegetation": vegetation,
-        "settlement": settlement
+        "settlement": settlement,
+        "restricted": restricted
     }

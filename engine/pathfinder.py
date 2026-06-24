@@ -179,7 +179,8 @@ def build_cost_grid(layers, weights, elevation=None):
 
 def find_path(cost_grid, start, end, elevation=None, road_network=None,
               road_class="devlet_yolu_2", strategy_mode="brownfield",
-              slope_grid=None, hydro_grid=None,
+              slope_grid=None, hydro_grid=None, restricted_grid=None,
+              settlement_grid=None,
               cell_size_y=100.0, cell_size_x=100.0, aadt=5000):
     """
     LCCA Tabanlı Durum-Genişletilmiş A* Yönlendirici.
@@ -308,19 +309,28 @@ def find_path(cost_grid, start, end, elevation=None, road_network=None,
 
             # ── TEK DOĞRULUK KAYNAĞI: LCCA NBD (M₺) ──
             hydro_score = float(hydro_grid[ny, nx]) if hydro_grid is not None else 0.0
+            restricted_score = float(restricted_grid[ny, nx]) if restricted_grid is not None else 0.0
+            settlement_score = float(settlement_grid[ny, nx]) if settlement_grid is not None else 0.0
 
             move_cost = calculate_cell_lcca(
                 grade, is_on_road, is_diagonal, risk_score, horiz_dist,
                 road_class=road_class, strategy_mode=strategy_mode,
-                aadt=aadt, hydro_score=hydro_score
+                aadt=aadt, hydro_score=hydro_score, restricted_score=restricted_score,
+                settlement_score=settlement_score
             ) * context_factor
 
             # ── GELİŞMİŞ KAVŞAK MALİYETİ (v2) ──
             # Yol ↔ arazi geçişinde açı-duyarlı maliyet
+            dist_to_start = math.sqrt((ny - start[0])**2 + (nx - start[1])**2)
+            dist_to_end = math.sqrt((ny - end[0])**2 + (nx - end[1])**2)
+            is_near_endpoint = (dist_to_start < 15) or (dist_to_end < 15)
+
             if current_on_road and not is_on_road:
-                move_cost += _junction_cost("exit", road_class, turn)
+                if not is_near_endpoint:
+                    move_cost += _junction_cost("exit", road_class, turn)
             elif not current_on_road and is_on_road:
-                move_cost += _junction_cost("merge", road_class, turn)
+                if not is_near_endpoint:
+                    move_cost += _junction_cost("merge", road_class, turn)
 
             # ── AASHTO VOC: HIZ DEĞİŞİM DÖNGÜSÜ (v3 — 16 yön) ──
             if not is_on_road and turn > 0:
@@ -550,18 +560,41 @@ def smooth_path_any_angle(path, cost_grid, elevation=None, road_network=None,
     return result
 
 
+def _pool_2d(array, factor, pool_type='max'):
+    if array is None: return None
+    h, w = array.shape
+    new_h = (h + factor - 1) // factor
+    new_w = (w + factor - 1) // factor
+    
+    pad_h = new_h * factor - h
+    pad_w = new_w * factor - w
+    
+    if pad_h > 0 or pad_w > 0:
+        array = np.pad(array, ((0, pad_h), (0, pad_w)), mode='edge')
+        
+    reshaped = array.reshape(new_h, factor, new_w, factor)
+    
+    if pool_type == 'max':
+        return reshaped.max(axis=(1, 3))
+    else:
+        return reshaped.mean(axis=(1, 3))
+
+
 def find_path_multiresolution(cost_grid, start, end, elevation=None, road_network=None,
                               road_class="devlet_yolu_2", strategy_mode="brownfield",
-                              slope_grid=None, hydro_grid=None,
+                              slope_grid=None, hydro_grid=None, restricted_grid=None,
+                              settlement_grid=None,
                               cell_size_y=100.0, cell_size_x=100.0, aadt=5000):
     """Çok çözünürlüklü yol bulma — önce kaba, sonra ince, son olarak 360° yumuşatma."""
     # Kaba arama (1/4 çözünürlük)
     factor = 4
-    small_cost = cost_grid[::factor, ::factor]
-    small_elev = elevation[::factor, ::factor] if elevation is not None else None
-    small_road = road_network[::factor, ::factor] if road_network is not None else None
-    small_slope = slope_grid[::factor, ::factor] if slope_grid is not None else None
-    small_hydro = hydro_grid[::factor, ::factor] if hydro_grid is not None else None
+    small_cost = _pool_2d(cost_grid, factor, 'max')
+    small_elev = _pool_2d(elevation, factor, 'mean')
+    small_road = _pool_2d(road_network, factor, 'max')
+    small_slope = _pool_2d(slope_grid, factor, 'mean')
+    small_hydro = _pool_2d(hydro_grid, factor, 'max')
+    small_restricted = _pool_2d(restricted_grid, factor, 'max')
+    small_settlement = _pool_2d(settlement_grid, factor, 'max')
 
     s_start = (start[0] // factor, start[1] // factor)
     s_end = (end[0] // factor, end[1] // factor)
@@ -570,17 +603,24 @@ def find_path_multiresolution(cost_grid, start, end, elevation=None, road_networ
                        elevation=small_elev, road_network=small_road,
                        road_class=road_class, strategy_mode=strategy_mode,
                        slope_grid=small_slope, hydro_grid=small_hydro,
+                       restricted_grid=small_restricted,
+                       settlement_grid=small_settlement,
                        cell_size_y=cell_size_y * factor,
                        cell_size_x=cell_size_x * factor,
                        aadt=aadt)
 
     if not coarse:
         raw = find_path(cost_grid, start, end,
-                         elevation=elevation, road_network=road_network,
-                         road_class=road_class, strategy_mode=strategy_mode,
-                         slope_grid=slope_grid, hydro_grid=hydro_grid,
-                         cell_size_y=cell_size_y, cell_size_x=cell_size_x,
-                         aadt=aadt)
+                        elevation=elevation,
+                        road_network=road_network,
+                        road_class=road_class,
+                        strategy_mode=strategy_mode,
+                        slope_grid=slope_grid,
+                        hydro_grid=hydro_grid,
+                        restricted_grid=restricted_grid,
+                        settlement_grid=settlement_grid,
+                        cell_size_y=cell_size_y, cell_size_x=cell_size_x,
+                        aadt=aadt)
         if raw:
             return smooth_path_any_angle(raw, cost_grid, elevation, road_network)
         return None
@@ -609,6 +649,8 @@ def find_path_multiresolution(cost_grid, start, end, elevation=None, road_networ
         sub_road = road_network[y_min_b:y_max_b, x_min_b:x_max_b] if road_network is not None else None
         sub_slope = slope_grid[y_min_b:y_max_b, x_min_b:x_max_b] if slope_grid is not None else None
         sub_hydro = hydro_grid[y_min_b:y_max_b, x_min_b:x_max_b] if hydro_grid is not None else None
+        sub_restricted = restricted_grid[y_min_b:y_max_b, x_min_b:x_max_b] if restricted_grid is not None else None
+        sub_settlement = settlement_grid[y_min_b:y_max_b, x_min_b:x_max_b] if settlement_grid is not None else None
 
         local_start = (seg_start_y - y_min_b, seg_start_x - x_min_b)
         local_end = (seg_end_y - y_min_b, seg_end_x - x_min_b)
@@ -622,6 +664,8 @@ def find_path_multiresolution(cost_grid, start, end, elevation=None, road_networ
                              elevation=sub_elev, road_network=sub_road,
                              road_class=road_class, strategy_mode=strategy_mode,
                              slope_grid=sub_slope, hydro_grid=sub_hydro,
+                             restricted_grid=sub_restricted,
+                             settlement_grid=sub_settlement,
                              cell_size_y=cell_size_y, cell_size_x=cell_size_x,
                              aadt=aadt)
 

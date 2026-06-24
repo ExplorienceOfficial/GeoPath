@@ -137,7 +137,34 @@ def run_quality_gate(route, horizontal_alignment, vertical_alignment, road_class
                 "station": w.get("station", ""),
             })
     
-    # ── 2.3 Kazı-Dolgu Dengesi ──
+    # ── 2.3 Yatay-Düşey Çakışma ve Uyum (Phase 10) ──
+    from engine.geometry_coordination import validate_coordination
+    if horizontal_alignment and vertical_alignment:
+        hc_list = []
+        for c in horizontal_alignment.get("curves", []):
+            if "station_km" in c:
+                st = c["station_km"] * 1000
+                hc_list.append({"start_m": st - 50, "end_m": st + 50, "L": 100, "R": c.get("radius", 250)})
+        
+        vc_list = []
+        if "vertical_curves" in vertical_alignment:
+            for vc in vertical_alignment["vertical_curves"]:
+                if "vpi_station" in vc:
+                    st = vc["vpi_station"]
+                    length = vc.get("length_m", 100)
+                    vc_list.append({"start_m": st - length/2, "end_m": st + length/2, "L": length, "type": vc.get("type", "crest")})
+                    
+        if hc_list and vc_list:
+            coord_warnings = validate_coordination(hc_list, vc_list)
+            for cw in coord_warnings:
+                majors.append({
+                    "code": "QG-M004",
+                    "category": "Yatay-Düşey Uyum (Çakışma)",
+                    "title": cw["title"],
+                    "note": cw["detail"],
+                })
+
+    # ── 2.4 Kazı-Dolgu Dengesi ──
     if vertical_alignment:
         cf = vertical_alignment.get("cut_fill", {})
         balance = cf.get("balance_m3", 0)

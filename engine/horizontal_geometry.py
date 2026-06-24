@@ -58,23 +58,51 @@ MIN_RADIUS_TABLE = {
 }
 
 # Klotoid A Parametresi (KGM 2022 §4.3)
-# A_min = sqrt(R * L_s_min) — L_s_min: min spiral uzunluğu  
-# A_empirik ≈ R / 3 (yaygın pratik kural)
+# Temel ilişki: A² = R × L
+# Optik konfor: R/3 ≤ A ≤ R
 def _min_spiral_length(V, R):
     """
-    Min spiral uzunluğu (metre).
-    L_s = V³ / (46.656 * C * R)  (AASHTO)
-    C = 1.2 m/s³ (comfort rate), V km/h
+    Asgari klotoid (geçiş eğrisi) uzunluğu (metre) — KGM 2022 Sayfa 42-44.
+    
+    Üç kriter kontrol edilir:
+      1. Dinamik konfor: Min_Ls = 0.0214 × V³ / (R × C)
+         C = 1.2 m/s³ (yanal ivme değişim hızı)
+      2. Merkezkaç: Min_Ls = sqrt(24 × p_min × R)
+         p_min = 0.20 m (asgari yanal ötelenme)
+      3. Mutlak minimum: 30 m (KGM)
     """
-    V_mps = V / 3.6
+    if R <= 0:
+        return 30.0
+    
     C = 1.2  # yanal ivme değişim hızı (m/s³)
-    Ls = (V_mps ** 3) / (C * R) if R > 0 else 0
-    return max(Ls, 30.0)  # KGM minimum 30m
+    p_min = 0.20  # asgari yanal ötelenme (m)
+    
+    # 1. Dinamik konfor
+    Ls_dynamic = 0.0214 * (V ** 3) / (R * C)
+    
+    # 2. Merkezkaç ivmesi
+    Ls_centripetal = math.sqrt(24 * p_min * R)
+    
+    return max(30.0, Ls_dynamic, Ls_centripetal)
 
 
 def _klothoid_A(R, Ls):
-    """Klotoid A parametresi. A² = R * Ls"""
-    return math.sqrt(R * Ls) if R > 0 and Ls > 0 else 0
+    """
+    Klotoid A parametresi — KGM 2022 Sayfa 42.
+    A² = R × L
+    Optik konfor şartı: R/3 ≤ A ≤ R
+    """
+    if R <= 0 or Ls <= 0:
+        return 0
+    A = math.sqrt(R * Ls)
+    # Optik konfor: R/3 ≤ A ≤ R
+    A_min = R / 3.0
+    A_max = R
+    if A < A_min:
+        A = A_min
+    elif A > A_max:
+        A = A_max
+    return A
 
 
 def _superelevation(V, R, f=None):
@@ -82,11 +110,18 @@ def _superelevation(V, R, f=None):
     Dever (superelevation) oranı hesabı.
     e = V² / (127 * R) - f
     KGM 2022 §4.4: e_max = %8
-    f: yanal sürtünme katsayısı (hıza bağlı)
+    f: yanal sürtünme katsayısı (hıza bağlı — KGM 2022 Tablo 4-2)
+    
+    R_min denklemi: R_min = V² / (127 × (e_max/100 + f_max))
+    Bu denklemden dever çözülür: e = V² / (127 × R) - f
     """
     if f is None:
-        # AASHTO Table 3-6 yaklaşımı
-        f = max(0.08, 0.19 - 0.0009 * V)
+        # KGM 2022 Tablo 4-2 bazlı yanal sürtünme (hıza bağlı interpolasyon)
+        try:
+            from engine.kgm_standards import get_lateral_friction
+            f = get_lateral_friction(V)
+        except ImportError:
+            f = max(0.08, 0.19 - 0.0009 * V)
     e = (V ** 2) / (127 * R) - f if R > 0 else 0
     return round(max(0.02, min(0.08, e)), 4)
 
@@ -183,14 +218,32 @@ def _design_curve(ip, design_speed, road_class_std):
     Ls = _min_spiral_length(design_speed, R)
     A = _klothoid_A(R, Ls)
     
-    # ── Dever ──
+    # ── Dever ve Rakortman (Superelevation Runoff) ──
     e = _superelevation(design_speed, R)
+    try:
+        from engine.kgm_standards import calculate_superelevation_runoff
+        runoff = calculate_superelevation_runoff(design_speed, e * 100)
+        Lr = runoff["L_r"]
+        Lt = runoff["L_t"]
+    except Exception:
+        Lr = Ls  # Klotoid varsa genellikle L_s = L_r kabul edilir
+        Lt = 0
     
     # ── Duruş Görüş Mesafesi Kontrolü ──
     ssd_required = road_class_std.get("stopping_sight_distance", 130)
     # Kurp içindeki görüş mesafesi yaklaşık: S = sqrt(8*M*R) (iç şeritten)
     ssd_available = math.sqrt(8 * M * R) if M > 0 and R > 0 else float('inf')
     ssd_ok = ssd_available >= ssd_required
+    
+    # ── Kurp Genişletme (Tasarım Taşıtı Off-Tracking) ──
+    try:
+        from engine.kgm_standards import calculate_curve_widening
+        widening = calculate_curve_widening(R, design_vehicle="WB-19", num_lanes=2)
+        widening_m = widening["widening_m"]
+        widening_detail = widening["detail"]
+    except Exception:
+        widening_m = 0
+        widening_detail = "Genişletme hesaplanamadı"
     
     # ── KGM Uygunluk ──
     feasible = R >= R_abs_min
@@ -203,7 +256,11 @@ def _design_curve(ip, design_speed, road_class_std):
         "M": round(M, 2),
         "Ls": round(Ls, 1),
         "A": round(A, 1),
-        "e_pct": round(e * 100, 2),
+        "e": round(e * 100, 1),
+        "Lr": round(Lr, 1),
+        "Lt": round(Lt, 1),
+        "widening_m": round(widening_m, 2),
+        "widening_detail": widening_detail,
         "delta_deg": round(delta_deg, 2),
         "delta_dir": ip["deflection_dir"],
         "ssd_required": ssd_required,
@@ -327,10 +384,11 @@ def design_horizontal_alignment(coords, road_class="devlet_yolu_2", road_class_s
             "R": curve["R"],
             "delta_deg": curve["delta_deg"],
             "direction": curve["delta_dir"],
-            "e_pct": curve["e_pct"],
+            "e_pct": curve.get("e_pct", curve.get("e", 0)),
             "T": curve["T"],
             "E": curve["E"],
             "M": curve["M"],
+            "widening_m": curve.get("widening_m", 0),
             "lat": curve["lat"],
             "lng": curve["lng"],
         })
@@ -369,6 +427,10 @@ def design_horizontal_alignment(coords, road_class="devlet_yolu_2", road_class_s
     
     R_min_kgm = road_class_std.get("min_curve_radius_min", 120)
     
+    # Tangent (Aliyiman) uzunluk sınırları — KGM 2022 Sayfa 36
+    max_tangent_length = 20 * design_speed  # maks aliyiman = 20 × V (m)
+    min_tangent_same_dir = 6 * design_speed  # aynı yön virajlar arası min = 6 × V (m)
+    
     for i, c in enumerate(curves):
         if not c["feasible"]:
             violations.append({
@@ -386,6 +448,81 @@ def design_horizontal_alignment(coords, road_class="devlet_yolu_2", road_class_s
                 "title": f"Kurp #{i+1}: Duruş Görüş Mesafesi Yetersiz",
                 "detail": f"Gerekli: {c['ssd_required']}m, Mevcut: ~{c['ssd_available']}m",
             })
+        
+        # Küçük sapma açısı kontrolü — KGM 2022 Sayfa 52
+        if c["delta_deg"] < 5.0:
+            min_L_small_angle = 150 + (5.0 - c["delta_deg"]) * 30
+            if c["L"] < min_L_small_angle:
+                warnings.append({
+                    "code": f"HC-ANG-{i+1:03d}",
+                    "severity": "warning",
+                    "station": c["station_km"],
+                    "title": f"Kurp #{i+1}: Küçük Sapma Açısı İçin Kısa Kurp",
+                    "detail": f"Δ={c['delta_deg']}° < 5° olduğu için kurp boyu en az {round(min_L_small_angle)}m olmalı (Mevcut: {c['L']}m). "
+                              "Aksi takdirde uzaktan kırık gibi görünür.",
+                })
+        # Yanal görüş açıklığı kontrolü
+        if c.get("M", 0) > 0 and c["ssd_required"] > 0:
+            try:
+                from engine.kgm_standards import calculate_lateral_clearance
+                lat_clr = calculate_lateral_clearance(c["R"], c["ssd_required"])
+                if lat_clr["clearance_m"] > c["M"] * 5:  # Çok fazla şev kazısı gerekiyorsa
+                    warnings.append({
+                        "code": f"HC-LAT-{i+1:03d}",
+                        "severity": "warning",
+                        "station": c["station_km"],
+                        "title": f"Kurp #{i+1}: Yanal Görüş Açıklığı Kritik",
+                        "detail": f"Viraj iç tarafında {lat_clr['clearance_m']}m açıklık gerekli "
+                                  f"(göz hizası 1.08m, hedef 0.20m)",
+                    })
+            except Exception:
+                pass
+    
+    # Tangent uzunluk kontrolleri
+    for e in elements:
+        if e["type"] == "tangent":
+            tlen = e["length_m"]
+            if tlen > max_tangent_length:
+                warnings.append({
+                    "code": "HC-TAN-MAX",
+                    "severity": "warning",
+                    "station": f"{int(e['start_station_m']//1000)}+{int(e['start_station_m']%1000):03d}",
+                    "title": f"Aliyiman Çok Uzun: {round(tlen)}m > {max_tangent_length}m",
+                    "detail": f"Monoton sürüş ve aşırı hız riski — maks 20×V = {max_tangent_length}m",
+                })
+    
+    # Kırık Kurp ve Bileşik Kurp Kontrolleri — KGM 2022 Sayfa 52-54
+    for i in range(len(curves) - 1):
+        c1 = curves[i]
+        c2 = curves[i+1]
+        
+        # Ardışık kurplar arası net aliyiman mesafesi
+        c1_end = c1["station_km"] * 1000 + c1["T"]
+        c2_start = c2["station_km"] * 1000 - c2["T"]
+        tangent_between = c2_start - c1_end
+        
+        if c1["delta_dir"] == c2["delta_dir"]:
+            # Aynı yönlü kurplar
+            if tangent_between <= 1.0:  # Neredeyse bitişik (Bileşik Kurp)
+                ratio = max(c1["R"], c2["R"]) / min(c1["R"], c2["R"])
+                if ratio > 1.5:
+                    warnings.append({
+                        "code": f"HC-CMP-{i+1:03d}",
+                        "severity": "warning",
+                        "station": f"{c1['station_km']} - {c2['station_km']}",
+                        "title": "Bileşik Kurp Yarıçap Oranı İhlali",
+                        "detail": f"R1={c1['R']}m, R2={c2['R']}m. Oran ({round(ratio, 2)}) > 1.5 olmamalıdır.",
+                    })
+            elif tangent_between < min_tangent_same_dir:
+                # Arada kısa aliyiman var (Kırık Kurp)
+                warnings.append({
+                    "code": f"HC-BRK-{i+1:03d}",
+                    "severity": "warning",
+                    "station": f"{c1['station_km']} - {c2['station_km']}",
+                    "title": "Kırık Kurp (Broken Back Curve)",
+                    "detail": f"Aynı yönlü iki kurp arası mesafe {round(tangent_between)}m < {min_tangent_same_dir}m (6×V). "
+                              "Sürücüde estetik dışı ve tehlikeli his yaratır. Tek bir kurp yapılmalıdır.",
+                })
     
     compliant = len(violations) == 0
     
