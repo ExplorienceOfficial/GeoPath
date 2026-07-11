@@ -1224,7 +1224,7 @@ button {
 /* ═══ EXPANDABLE ICON BAR (Sol Menü) ═══ */
 #icon-bar {
     position: fixed;
-    top: calc(var(--tb-h) + 24px);
+    top: calc(var(--tb-h) + 16px);
     left: 12px;
     z-index: 800;
     display: flex;
@@ -1802,7 +1802,11 @@ button {
 }
 
 .cp-marker.cp-m-success {
-    background: linear-gradient(135deg, #10b981, #059669)
+    background: linear-gradient(135deg, #10b981, #059669);
+}
+
+.cp-marker.cp-m-settlement {
+    background: linear-gradient(135deg, #8b5cf6, #6d28d9);
 }
 
 @keyframes cpMarkerPulse {
@@ -1820,7 +1824,7 @@ button {
 /* ═══ MAP ═══ */
 #map {
     position: fixed;
-    top: var(--tb-h);
+    top: 0;
     left: 0;
     right: 0;
     bottom: 0;
@@ -6145,91 +6149,104 @@ select.styled-select option {
 .geo-modal-overlay {
     position: fixed;
     top: 0; left: 0; right: 0; bottom: 0;
-    background: rgba(0, 0, 0, 0.5);
-    backdrop-filter: blur(4px);
+    background: rgba(0, 0, 0, 0.4);
+    backdrop-filter: blur(8px);
     z-index: 10005;
     display: flex;
     align-items: center;
     justify-content: center;
-    animation: fadeIn 0.2s ease;
+    animation: fadeIn 0.3s ease;
 }
 .geo-modal-overlay.hidden {
     display: none !important;
 }
 .geo-modal {
-    background: var(--bg-card);
-    border: 1px solid var(--brd);
-    border-radius: 16px;
-    box-shadow: 0 20px 60px rgba(0,0,0,0.3);
-    width: 480px;
-    max-width: 90vw;
+    background: var(--bg);
+    border: none;
+    border-radius: 28px;
+    box-shadow: 0 24px 80px rgba(0,0,0,0.15), 0 8px 24px rgba(0,0,0,0.05);
+    width: 520px;
+    max-width: 92vw;
     display: flex;
     flex-direction: column;
     overflow: hidden;
-    animation: scaleUpModal 0.3s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+    animation: scaleUpModal 0.4s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 @keyframes scaleUpModal {
-    from { opacity: 0; transform: scale(0.9) translateY(20px); }
+    from { opacity: 0; transform: scale(0.95) translateY(20px); }
     to { opacity: 1; transform: scale(1) translateY(0); }
 }
 .geo-modal-wide {
-    width: 700px;
+    width: 760px;
 }
 .geo-modal-header {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 16px 20px;
-    border-bottom: 1px solid var(--brd);
-    background: var(--fp-bg);
+    padding: 32px 36px 24px;
+    background: var(--bg);
+    border-bottom: 1px dashed var(--brd);
 }
 .geo-modal-title {
     display: flex;
     align-items: center;
-    gap: 12px;
+    gap: 16px;
 }
 .geo-modal-title .material-icons-round {
-    font-size: 24px;
+    font-size: 28px;
+    width: 52px;
+    height: 52px;
+    border-radius: 50%;
+    background: var(--inp);
+    display: flex;
+    align-items: center;
+    justify-content: center;
 }
 .geo-modal-title h3 {
-    font-size: 16px;
-    font-weight: 700;
+    font-size: 18px;
+    font-weight: 800;
     color: var(--t1);
     margin: 0;
+    letter-spacing: -0.3px;
 }
 .geo-modal-title p {
-    font-size: 12px;
+    font-size: 13px;
     color: var(--t3);
-    margin: 2px 0 0 0;
+    margin: 4px 0 0 0;
     font-weight: 500;
 }
 .geo-modal-close {
-    width: 32px; height: 32px;
-    border-radius: 8px;
+    width: 40px; height: 40px;
+    border-radius: 50%;
     border: none;
-    background: var(--inp);
+    background: var(--bg);
     color: var(--t2);
     display: flex;
     align-items: center;
     justify-content: center;
     cursor: pointer;
-    transition: var(--tr);
+    transition: all 0.3s;
+    box-shadow: 0 2px 8px rgba(0,0,0,0.04);
+    border: 1px solid var(--brd);
 }
 .geo-modal-close:hover {
-    background: rgba(239, 68, 68, 0.1);
-    color: #ef4444;
+    background: #ef4444;
+    color: white;
+    border-color: #ef4444;
+    box-shadow: 0 6px 16px rgba(239, 68, 68, 0.2);
+    transform: rotate(90deg);
 }
 .geo-modal-body {
-    padding: 24px;
+    padding: 32px 36px;
     max-height: 70vh;
     overflow-y: auto;
     color: var(--t1);
     background: var(--bg);
 }
 .geo-modal-footer {
-    padding: 16px 20px;
-    border-top: 1px solid var(--brd);
-    background: var(--fp-bg);
+    padding: 24px 36px;
+    border-top: 1px dashed var(--brd);
+    background: var(--bg);
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -6237,48 +6254,291 @@ select.styled-select option {
 .geo-action-card {
     display: flex;
     align-items: center;
-    gap: 16px;
-    padding: 16px;
-    border: 1px solid var(--brd);
-    border-radius: 12px;
-    background: var(--card);
+    gap: 24px;
+    padding: 24px;
+    border: 1px solid transparent;
+    border-radius: 20px;
+    background: var(--inp);
     cursor: pointer;
-    transition: var(--tr);
+    transition: all 0.3s cubic-bezier(0.2, 0.8, 0.2, 1);
     text-align: left;
     width: 100%;
     box-sizing: border-box;
+    position: relative;
+    overflow: hidden;
 }
 .geo-action-card:hover {
-    border-color: var(--pri);
-    box-shadow: 0 4px 16px var(--pris);
-    transform: translateY(-2px);
-    background: var(--inp);
+    transform: translateY(-4px) scale(1.01);
+    background: var(--bg);
+    border-color: var(--primary);
+    box-shadow: 0 16px 40px rgba(0,0,0,0.08);
 }
 .geo-action-card .ac-icon {
-    width: 48px;
-    height: 48px;
-    border-radius: 12px;
+    width: 60px;
+    height: 60px;
+    border-radius: 50%;
     background: var(--bg);
     display: flex;
     align-items: center;
     justify-content: center;
     flex-shrink: 0;
+    box-shadow: 0 4px 12px rgba(0,0,0,0.04);
 }
 .geo-action-card .ac-icon .material-icons-round {
-    font-size: 28px;
+    font-size: 30px;
 }
 .geo-action-content {
     flex: 1;
+    border-left: 1px dashed var(--brd);
+    padding-left: 24px;
 }
 .geo-action-content h4 {
-    margin: 0 0 4px 0;
-    font-size: 15px;
-    font-weight: 700;
+    margin: 0 0 6px 0;
+    font-size: 16px;
+    font-weight: 800;
     color: var(--t1);
 }
 .geo-action-content p {
     margin: 0;
-    font-size: 12px;
+    font-size: 13px;
     color: var(--t3);
-    line-height: 1.4;
+    line-height: 1.5;
+    font-weight: 500;
 }
+
+/* YENİ INPUT STİLLERİ (Yol Verileri Cetveli için) */
+.geo-input-group {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+.geo-input-label {
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--t2);
+    margin-left: 4px;
+}
+.geo-input-field {
+    padding: 16px 20px;
+    border-radius: 16px;
+    border: 1px solid var(--brd);
+    background: var(--inp);
+    color: var(--t1);
+    font-size: 14px;
+    font-weight: 600;
+    transition: all 0.3s;
+    font-family: inherit;
+    box-shadow: inset 0 2px 4px rgba(0,0,0,0.01);
+}
+.geo-input-field:focus, .geo-input-field:hover {
+    outline: none;
+    border-color: var(--primary);
+    background: var(--bg);
+    box-shadow: 0 4px 16px rgba(0,0,0,0.04);
+}
+select.geo-input-field {
+    appearance: none;
+    cursor: pointer;
+}
+.geo-primary-btn {
+    padding: 14px 28px;
+    border-radius: 16px;
+    border: none;
+    background: var(--grad1);
+    color: #fff;
+    font-weight: 700;
+    font-size: 15px;
+    cursor: pointer;
+    box-shadow: 0 8px 24px var(--pris, rgba(0,0,0,0.2));
+    transition: all 0.3s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.geo-primary-btn:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 12px 32px var(--pris, rgba(0,0,0,0.3));
+}
+.geo-ghost-btn {
+    padding: 14px 24px;
+    border-radius: 16px;
+    border: 1px solid var(--brd);
+    background: var(--inp);
+    color: var(--t2);
+    font-weight: 700;
+    font-size: 15px;
+    cursor: pointer;
+    transition: all 0.3s;
+}
+.geo-ghost-btn:hover {
+    background: var(--bg);
+    color: var(--t1);
+    border-color: var(--t3);
+    box-shadow: 0 4px 12px rgba(0,0,0,0.04);
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   ROAD RENDERER — Yapı Marker & Popup Stilleri
+   Köprü · Tünel · Kavşak
+   ═══════════════════════════════════════════════════════════════ */
+
+/* ── Yapı Marker Genel ── */
+.geo-structure-icon-wrapper {
+    background: transparent !important;
+    border: none !important;
+}
+
+.geo-structure-marker {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+    filter: drop-shadow(0 3px 6px rgba(0,0,0,0.35));
+}
+
+.gsm-icon-ring {
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border: 2.5px solid rgba(255,255,255,0.9);
+    box-shadow: 0 2px 8px rgba(0,0,0,0.3);
+}
+
+.gsm-label {
+    font-size: 8px;
+    font-weight: 800;
+    color: #fff;
+    background: rgba(0,0,0,0.65);
+    padding: 1px 5px;
+    border-radius: 4px;
+    letter-spacing: 0.5px;
+    backdrop-filter: blur(4px);
+    white-space: nowrap;
+}
+
+/* ── Köprü Marker ── */
+.geo-bridge-marker .gsm-icon-ring {
+    animation: geo-bridge-pulse 3s ease-in-out infinite;
+}
+@keyframes geo-bridge-pulse {
+    0%, 100% { box-shadow: 0 2px 8px rgba(59,130,246,0.3); }
+    50% { box-shadow: 0 2px 14px rgba(59,130,246,0.6); }
+}
+
+/* ── Tünel Marker ── */
+.geo-tunnel-marker .gsm-icon-ring {
+    animation: geo-tunnel-glow 3s ease-in-out infinite;
+}
+@keyframes geo-tunnel-glow {
+    0%, 100% { box-shadow: 0 2px 8px rgba(249,115,22,0.3); }
+    50% { box-shadow: 0 2px 14px rgba(249,115,22,0.6); }
+}
+
+/* ── Kavşak Marker ── */
+.geo-junction-marker .gsm-icon-ring {
+    animation: geo-junction-spin 8s linear infinite;
+}
+@keyframes geo-junction-spin {
+    0% { box-shadow: 0 2px 8px rgba(34,197,94,0.3); }
+    50% { box-shadow: 0 2px 14px rgba(34,197,94,0.6); }
+    100% { box-shadow: 0 2px 8px rgba(34,197,94,0.3); }
+}
+
+
+/* ═══ Yapı Popup Genel ═══ */
+.geo-structure-popup-wrapper {
+    padding: 0 !important;
+    border: none !important;
+    background: transparent !important;
+    box-shadow: none !important;
+}
+.geo-structure-popup-wrapper .leaflet-popup-content-wrapper {
+    padding: 0 !important;
+    border-radius: 12px !important;
+    overflow: hidden;
+    box-shadow: 0 8px 32px rgba(0,0,0,0.25) !important;
+}
+.geo-structure-popup-wrapper .leaflet-popup-content {
+    margin: 0 !important;
+    width: auto !important;
+    min-width: 220px;
+}
+.geo-structure-popup-wrapper .leaflet-popup-tip-container {
+    display: none;
+}
+
+.geo-structure-popup {
+    font-family: 'Inter', 'Segoe UI', sans-serif;
+    border-radius: 12px;
+    overflow: hidden;
+}
+
+.gsp-header {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 12px 14px;
+    font-weight: 700;
+}
+
+.gsp-title {
+    font-size: 13px;
+    font-weight: 800;
+    line-height: 1.3;
+}
+
+.gsp-km {
+    font-size: 11px;
+    font-weight: 600;
+    opacity: 0.7;
+}
+
+.gsp-body {
+    padding: 0 14px 10px;
+    font-size: 12px;
+    line-height: 1.5;
+    opacity: 0.85;
+}
+
+.gsp-specs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 8px 14px 12px;
+    border-top: 1px solid rgba(0,0,0,0.06);
+}
+.gsp-specs span {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    font-size: 10px;
+    font-weight: 600;
+    opacity: 0.6;
+}
+
+/* ── Köprü Popup ── */
+.geo-bridge-popup {
+    background: linear-gradient(180deg, #eff6ff 0%, #ffffff 60%);
+    border-left: 4px solid #3b82f6;
+    color: #1e3a5f;
+}
+.geo-bridge-popup .gsp-km { color: #3b82f6; }
+.geo-bridge-popup .gsp-specs { border-top-color: rgba(59,130,246,0.12); }
+
+/* ── Tünel Popup ── */
+.geo-tunnel-popup {
+    background: linear-gradient(180deg, #fff7ed 0%, #ffffff 60%);
+    border-left: 4px solid #f97316;
+    color: #431407;
+}
+.geo-tunnel-popup .gsp-km { color: #f97316; }
+.geo-tunnel-popup .gsp-specs { border-top-color: rgba(249,115,22,0.12); }
+
+/* ── Kavşak Popup ── */
+.geo-junction-popup {
+    background: linear-gradient(180deg, #f0fdf4 0%, #ffffff 60%);
+    border-left: 4px solid #22c55e;
+    color: #14532d;
+}
+.geo-junction-popup .gsp-km { color: #22c55e; }
+.geo-junction-popup .gsp-specs { border-top-color: rgba(34,197,94,0.12); }

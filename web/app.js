@@ -48,9 +48,12 @@ const map = L.map('map', {
 }).setView([39, 35.5], 6);
 
 const tiles = {
-    voyager: L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', { maxZoom: 19 }),
-    satellite: L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxZoom: 18 }),
-    topo: L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', { maxZoom: 17 })
+    voyager: L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', { maxZoom: 22 }),
+    satellite: L.layerGroup([
+        L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxNativeZoom: 18, maxZoom: 22 }),
+        L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager_only_labels/{z}/{x}/{y}{r}.png', { maxNativeZoom: 19, maxZoom: 22, opacity: 1 })
+    ]),
+    topo: L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', { maxNativeZoom: 17, maxZoom: 22 })
 };
 let curTile = 'voyager'; tiles.voyager.addTo(map);
 
@@ -556,7 +559,7 @@ window.syncSettings = function (type, val) {
 eel.expose(updateAnalysisProgress);
 function updateAnalysisProgress(msg, pct) {
     if (anaBtn) {
-        anaBtn.innerHTML = `<span class="material-icons-round spin">sync</span>${msg}`;
+        anaBtn.innerHTML = `<span class="material-icons-round spin">sync</span>Analiz Ediliyor...`;
     }
 
     // Logları paragraf yapma, sadece anlık işlemi göster
@@ -773,29 +776,11 @@ document.getElementById('damode-start-btn')?.addEventListener('click', () => {
 });
 
 function renderSegmentLaneSelectors() {
+    // Kullanıcı bu özelliği (segment bazlı şerit seçimi) istemediği için kapatıldı
     const qaContainer = document.getElementById('qa-lanes-container');
     const daContainer = document.getElementById('da-lanes-container');
-    if (!qaContainer || !daContainer) return;
-    
-    const segmentCount = waypoints.length + 1;
-    let html = '';
-    for (let i = 0; i < segmentCount; i++) {
-        const startLabel = i === 0 ? 'Başlangıç' : `Durak ${i}`;
-        const endLabel = i === segmentCount - 1 ? 'Bitiş' : `Durak ${i + 1}`;
-        html += `
-            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
-                <span style="font-size:13px; color:var(--t2);">${i+1}. Bölüm (${startLabel} ➔ ${endLabel}):</span>
-                <select class="styled-select segment-lane-select" data-seg="${i}" style="width:100px; padding:6px;">
-                    <option value="2" selected>2 Şerit</option>
-                    <option value="4">4 Şerit</option>
-                    <option value="6">6 Şerit</option>
-                    <option value="8">8 Şerit</option>
-                </select>
-            </div>
-        `;
-    }
-    qaContainer.innerHTML = html;
-    daContainer.innerHTML = html;
+    if (qaContainer) qaContainer.innerHTML = '';
+    if (daContainer) daContainer.innerHTML = '';
 }
 
 anaBtn.addEventListener('click', () => {
@@ -834,7 +819,8 @@ async function startAnalysisProcess() {
 
             // Strateji yoksa veya atlandıysa marker snapping'i sor
             const check = await eel.check_marker_optimization(startCoords, endCoords)();
-            if (check && check.suggested) {
+            // User requested to hide this for now
+            if (false && check && check.suggested) {
                 optData = check;
                 const m = document.getElementById('optimization-modal');
                 const rt = document.getElementById('opt-reason-text');
@@ -859,7 +845,7 @@ async function startAnalysisProcess() {
                 </div>
                 <div class="al-text-group" style="flex:1">
                     <div class="al-title">
-                        <span>Güzergah Analizi Yapılıyor</span>
+                        <span>Güzergah Analizi Yapılıyor <span id="al-timer" style="font-weight:700; color:var(--primary); margin-left:4px;">(00:00)</span></span>
                         <span class="material-icons-round al-expand-icon">chevron_right</span>
                     </div>
                     <div class="al-status" id="al-status-text">Veriler toplanıyor...</div>
@@ -874,6 +860,20 @@ async function startAnalysisProcess() {
         </div>
     `;
     document.body.appendChild(loadingOverlay);
+
+    // Timer Logic
+    const analysisStartTime = Date.now();
+    const analysisTimerInterval = setInterval(() => {
+        const timerEl = document.getElementById('al-timer');
+        if (timerEl) {
+            const diff = Math.floor((Date.now() - analysisStartTime) / 1000);
+            const m = String(Math.floor(diff / 60)).padStart(2, '0');
+            const s = String(diff % 60).padStart(2, '0');
+            timerEl.innerText = `(${m}:${s})`;
+        } else {
+            clearInterval(analysisTimerInterval);
+        }
+    }, 1000);
 
     // Collect all waypoints with coords
     const wpCoords = waypoints.filter(wp => wp.coords).map(wp => wp.coords);
@@ -926,39 +926,269 @@ async function startAnalysisProcess() {
                 uploadBtn.style.display = 'none';
             }
 
-            // Draw route — markerların tam konumlarından başlat/bitir
+            // Draw route — profesyonel yol görünümü (Catmull-Rom Spline ile yumuşatılmış)
             if (routeLayer) map.removeLayer(routeLayer);
+            if (window.junctionLayerGroup) map.removeLayer(window.junctionLayerGroup);
+            if (window.globalMarkerCluster) map.removeLayer(window.globalMarkerCluster);
             
-            if (r.route.segments_coords && r.route.segments_coords.length > 0) {
-                routeLayer = L.featureGroup().addTo(map);
-                const laneWeightMap = {2: 4, 4: 7, 6: 10, 8: 13};
+            window.globalMarkerCluster = L.markerClusterGroup({
+                spiderfyOnMaxZoom: true,
+                showCoverageOnHover: false,
+                zoomToBoundsOnClick: true,
+                maxClusterRadius: 35,
+                iconCreateFunction: function(cluster) {
+                    return L.divIcon({
+                        html: `<div class="cluster-icon" style="background:var(--grad1); color:#fff; width:34px; height:34px; border-radius:50%; display:flex; align-items:center; justify-content:center; font-weight:700; box-shadow:0 4px 12px rgba(0,0,0,0.3); border:2px solid #fff;">${cluster.getChildCount()}</div>`,
+                        className: '',
+                        iconSize: L.point(34, 34)
+                    });
+                }
+            });
+            map.addLayer(window.globalMarkerCluster);
+            window.junctionLayerGroup = window.globalMarkerCluster;
+            
+            // ── CATMULL-ROM SPLİNE İNTERPOLASYONU ──
+            // Grid tabanlı A* çıktısını yumuşak, eğrilik-sürekli bir karayolu geometrisine dönüştürür
+            const _catmullRomSpline = (points, numPointsBetween = 6) => {
+                if (points.length < 3) return points;
+                const result = [points[0]];
                 
-                r.route.segments_coords.forEach((seg, idx) => {
-                    let segCoords = seg.coords.slice();
-                    // İlk segmentin ilk noktasını START markera sabitle
-                    if (idx === 0 && startCoords) segCoords[0] = [startCoords.lat, startCoords.lng];
-                    // Son segmentin son noktasını END markera sabitle
-                    if (idx === r.route.segments_coords.length - 1 && endCoords) segCoords[segCoords.length - 1] = [endCoords.lat, endCoords.lng];
+                for (let i = 0; i < points.length - 1; i++) {
+                    const p0 = points[Math.max(0, i - 1)];
+                    const p1 = points[i];
+                    const p2 = points[Math.min(points.length - 1, i + 1)];
+                    const p3 = points[Math.min(points.length - 1, i + 2)];
                     
-                    const polyWeight = laneWeightMap[seg.lanes] || 5;
-                    L.polyline(segCoords, {
-                        color: '#0ea5e9', weight: polyWeight, opacity: .85,
-                        className: 'route-line', lineJoin: 'round'
-                    }).addTo(routeLayer);
+                    // Centripetal Catmull-Rom (alpha=0.5) — daha doğal eğrilik
+                    for (let t = 1; t <= numPointsBetween; t++) {
+                        const s = t / numPointsBetween;
+                        const s2 = s * s;
+                        const s3 = s2 * s;
+                        
+                        const lat = 0.5 * (
+                            (2 * p1[0]) +
+                            (-p0[0] + p2[0]) * s +
+                            (2*p0[0] - 5*p1[0] + 4*p2[0] - p3[0]) * s2 +
+                            (-p0[0] + 3*p1[0] - 3*p2[0] + p3[0]) * s3
+                        );
+                        const lng = 0.5 * (
+                            (2 * p1[1]) +
+                            (-p0[1] + p2[1]) * s +
+                            (2*p0[1] - 5*p1[1] + 4*p2[1] - p3[1]) * s2 +
+                            (-p0[1] + 3*p1[1] - 3*p2[1] + p3[1]) * s3
+                        );
+                        result.push([lat, lng]);
+                    }
+                }
+                return result;
+            };
+            
+            // Koordinatları aralıklı örnekle (çok fazla spline noktası olmasın)
+            const _subsample = (coords, maxPoints = 200) => {
+                if (coords.length <= maxPoints) return coords;
+                const step = Math.max(1, Math.floor(coords.length / maxPoints));
+                const sampled = [];
+                for (let i = 0; i < coords.length; i += step) sampled.push(coords[i]);
+                if (sampled[sampled.length-1] !== coords[coords.length-1]) sampled.push(coords[coords.length-1]);
+                return sampled;
+            };
+            
+            // 1) Tüm rotayı TEK BİR SÜREKLİ ÇİZGİ olarak yumuşat
+            const globalSampled = _subsample(r.route.coords, 300);
+            const globalSmoothed = _catmullRomSpline(globalSampled, 8);
+            
+            // Helper: Verilen koordinata en yakın smoothed noktayı bul
+            const getClosestSmoothedIdx = (latlng) => {
+                let minD = Infinity;
+                let bestI = 0;
+                for (let i = 0; i < globalSmoothed.length; i++) {
+                    const d = Math.pow(globalSmoothed[i][0] - latlng[0], 2) + Math.pow(globalSmoothed[i][1] - latlng[1], 2);
+                    if (d < minD) { minD = d; bestI = i; }
+                }
+                return bestI;
+            };
+
+            // ── YOL ÇİZİMİ: road-renderer.js modülüne devredildi ──
+            const _currentRoadClass = r.road_class || 'devlet_yolu_2';
+            const _drawRoadStyle = (smoothedSlice, layerGroup, lanes) => {
+                GeoRoadRenderer.drawAsphaltRoad(smoothedSlice, layerGroup, lanes, _currentRoadClass);
+            };
+            
+            const calculatedLanes = r.lane_design ? r.lane_design.optimal_lanes : (Array.isArray(r.lanes) ? r.lanes[0] : r.lanes) || 2;
+            
+            let firstCoord, lastCoord;
+            routeLayer = L.featureGroup().addTo(map);
+
+            let activeLanes = [];
+
+            if (r.route.segments_coords && r.route.segments_coords.length > 0) {
+                // Segmentleri sürekli çizgi (globalSmoothed) üzerinden dilimleyerek çiz
+                r.route.segments_coords.forEach((seg, idx) => {
+                    const startIdx = getClosestSmoothedIdx(seg.coords[0]);
+                    const endIdx = getClosestSmoothedIdx(seg.coords[seg.coords.length - 1]);
+                    // İndeksleri sırala
+                    const s = Math.min(startIdx, endIdx);
+                    const e = Math.max(startIdx, endIdx);
+                    
+                    // Kopukluk olmaması için bir sonraki segmentle üst üste binmesi adına e + 2'ye kadar dilimle
+                    const smoothedSlice = globalSmoothed.slice(s, Math.min(e + 2, globalSmoothed.length));
+                    
+                    const segLanes = seg.lanes || calculatedLanes;
+                    activeLanes.push(segLanes);
+                    _drawRoadStyle(smoothedSlice, routeLayer, segLanes);
                 });
+                firstCoord = r.route.segments_coords[0].coords[0];
+                const lastSegCoords = r.route.segments_coords[r.route.segments_coords.length - 1].coords;
+                lastCoord = lastSegCoords[lastSegCoords.length - 1];
             } else {
-                let routeCoords = r.route.coords.slice();
-                if (startCoords) routeCoords[0] = [startCoords.lat, startCoords.lng];
-                if (endCoords) routeCoords[routeCoords.length - 1] = [endCoords.lat, endCoords.lng];
-                
-                const laneWeightMap = {2: 4, 4: 7, 6: 10, 8: 13};
-                const polyWeight = laneWeightMap[r.lanes] || 5;
-                
-                routeLayer = L.featureGroup().addTo(map);
-                L.polyline(routeCoords, {
-                    color: '#0ea5e9', weight: polyWeight, opacity: .85,
-                    className: 'route-line', lineJoin: 'round'
-                }).addTo(routeLayer);
+                activeLanes.push(calculatedLanes);
+                _drawRoadStyle(globalSmoothed, routeLayer, calculatedLanes);
+                firstCoord = globalSmoothed[0];
+                lastCoord = globalSmoothed[globalSmoothed.length - 1];
+            }
+            
+            // Marker'ları pürüzsüzleştirilmiş çizgiye oturtmak için globalSmoothed'u sakla
+            window.lastGlobalSmoothed = globalSmoothed;
+
+            // Legend'i güncelle ve göster
+            // updateLaneLegend(activeLanes);
+
+            // Tırmanma şeritlerini (Climbing Lanes) haritada görselleştir
+            if (r.lane_design && r.lane_design.climbing_lanes && r.lane_design.climbing_lanes.length > 0 && r.elevation_profile) {
+                r.lane_design.climbing_lanes.forEach(cl => {
+                    // start_km ve end_km arasindaki koordinatlari bul
+                    const clCoords = [];
+                    r.elevation_profile.forEach(ep => {
+                        if (ep.km >= cl.start_km && ep.km <= cl.end_km && ep.lat && ep.lng) {
+                            clCoords.push([ep.lat, ep.lng]);
+                        }
+                    });
+                    
+                    if (clCoords.length > 1) {
+                        // Tırmanma şeridi görseli (Turuncu kalın çizgiler - rotayı kapatmaması için biraz sağa veya şeffaf eklenebilir, şimdilik dashArray korundu)
+                        const clPolyline = L.polyline(clCoords, {
+                            color: '#fb923c', // Orange
+                            weight: 4, // Biraz daha ince yapıldı
+                            opacity: 0.8,
+                            dashArray: '5, 15', // Daha seyrek kesik çizgi
+                            lineJoin: 'round'
+                        }).addTo(routeLayer);
+                        
+                        clPolyline.bindTooltip(`<b>🚚 Tırmanma Şeridi (+1 Şerit)</b><br>Uzunluk: ${cl.length_m}m<br>Eğim: %${cl.grade_pct}`, {sticky: true});
+                    }
+                });
+            }
+            
+            // Profil verilerini global değişkene kaydet ki butona basılınca açılabilsin
+            window.lastElevationData = r.elevation_profile || null;
+            window.lastEarthworksData = r.earthworks || null;
+
+            // Arayüzdeki pinleri (marker) yolun tam başladığı ve bittiği yere görsel olarak hizala (Snap)
+            if (firstCoord && startMarker) {
+                startMarker.setLatLng([firstCoord[0], firstCoord[1]]);
+            }
+            if (lastCoord && endMarker) {
+                endMarker.setLatLng([lastCoord[0], lastCoord[1]]);
+            }
+
+            // ── BALON BİLDİRİLERİ (Kavşak, Köprü, Hız, vb.) ──
+            if (!document.getElementById('geopath-marker-css')) {
+                const style = document.createElement('style');
+                style.id = 'geopath-marker-css';
+                style.innerHTML = `
+                    .custom-map-emoji-marker { background: transparent; border: none; }
+                    .custom-tooltip-no-padding { padding: 0 !important; border: none !important; background: transparent !important; box-shadow: none !important; }
+                    .custom-tooltip-no-padding::before { display: none !important; }
+                `;
+                document.head.appendChild(style);
+            }
+
+            if (window.markersLayerGroup) map.removeLayer(window.markersLayerGroup);
+            window.markersLayerGroup = L.layerGroup().addTo(map);
+
+            
+            if (r.critical_points && r.critical_points.length > 0) {
+                console.log("MARKERS GELDİ:", r.critical_points);
+                r.critical_points.forEach(cp => {
+                    if (cp.lat && cp.lng) {
+                        
+                        // ── INFRASTRUCTURE VISUALIZATION: road-renderer.js tarafından ayrıca çizilecek ──
+                        // Köprü/Tünel/Kavşak yapıları artık renderStructuresOnRoad ile toplu çiziliyor
+                        if (cp.type === 'bridge' || cp.type === 'tunnel' || cp.type === 'junction') {
+                            // Bu yapı tipleri için teardrop pin gösterme, kendi özel markerları var
+                            return;
+                        }
+                        const finalIcon = cp.icon || 'location_on';
+                        const bgColors = { "high": "#fee2e2", "warning": "#fef9c3", "info": "#e0f2fe", "default": "#ffffff" };
+                        const textColors = { "high": "#991b1b", "warning": "#854d0e", "info": "#075985", "default": "#334155" };
+                        const sev = cp.severity || "default";
+                        const markerColors = { "high": "#ef4444", "warning": "#f97316", "info": "#3b82f6", "success": "#10b981", "default": "#64748b" };
+                        const mColor = markerColors[sev] || markerColors["default"];
+                        
+                        // CSS Teardrop Pin (Leaflet Awesome-Markers style)
+                        const iconHtml = `
+<div style="width: 36px; height: 36px; position: relative; filter: drop-shadow(0 3px 4px rgba(0,0,0,0.3));">
+    <div style="
+        position: absolute;
+        left: 5px;
+        top: 2px;
+        width: 26px;
+        height: 26px;
+        background-color: ${mColor};
+        border-radius: 50% 50% 50% 0;
+        border: 2px solid white;
+        transform: rotate(-45deg);
+    "></div>
+    <span class="material-icons-round" style="
+        position: absolute;
+        left: 10px;
+        top: 7px;
+        font-size: 16px;
+        color: white;
+    ">${finalIcon}</span>
+</div>
+`;
+                        const divIcon = L.divIcon({
+                            html: iconHtml,
+                            className: 'custom-map-material-marker',
+                            iconSize: [36, 36],
+                            iconAnchor: [18, 34],
+                            popupAnchor: [0, -34]
+                        });
+
+                        
+                        const popupHtml = `
+                            <div style="background:${bgColors[sev]}; padding: 12px; border-radius: 6px; border-left: 4px solid ${textColors[sev]}; min-width: 180px;">
+                                <div style="font-weight: 700; font-size: 14px; color: ${textColors[sev]}; margin-bottom: 4px; display: flex; align-items: center; gap: 6px;">
+                                    <span class="material-icons-round" style="font-size: 18px;">${finalIcon}</span> <span>${cp.title}</span>
+                                </div>
+                                <div style="font-size: 12px; color: #475569; margin-bottom: 6px; line-height: 1.4;">
+                                    ${cp.description}
+                                </div>
+                                <div style="font-size: 11px; color: #64748b; font-weight: 600;">
+                                    Konum: KM ${cp.km}
+                                </div>
+                            </div>
+                        `;
+
+                        // Popup'ı açarken haritanın kaymasını önlemek için autoPan'i kapattık
+                        // Marker ekle
+                        L.marker([cp.lat, cp.lng], { icon: divIcon })
+                            .addTo(window.markersLayerGroup)
+                            .bindPopup(popupHtml, {
+                                className: 'custom-popup-no-padding',
+                                offset: [0, -10],
+                                autoPan: false
+                            });
+                    }
+                });
+            }
+            
+            // ── YAPI GÖRSELLERİNİ YOL ÜZERİNDE ÇİZ (Köprü/Tünel/Kavşak) ──
+            if (r.critical_points && globalSmoothed && typeof getClosestSmoothedIdx === 'function') {
+                GeoRoadRenderer.renderStructuresOnRoad(
+                    r.critical_points, globalSmoothed, routeLayer, getClosestSmoothedIdx
+                );
             }
             
             map.flyToBounds(routeLayer.getBounds(), { padding: [60, 60], duration: 1.2 });
@@ -981,9 +1211,6 @@ async function startAnalysisProcess() {
                     poly.bindTooltip(`<div style="font-weight:700; color:#ef4444;"><span class="material-icons-round" style="font-size:14px; vertical-align:middle;">lock</span> ${rp.name}</div><div style="font-size:11px; color:#666;">Özel/Kamu Alanı (Girilemez)</div>`, { sticky: true });
                 });
             }
-
-            // Render critical points
-            if (r.critical_points) renderCriticalPoints(r.critical_points);
 
             // Show data source badge
             const dsBadge = document.getElementById('data-source-badge');
@@ -1054,7 +1281,7 @@ async function startAnalysisProcess() {
 
             // Eğim profili (boykesit) grafiğini göster
             if (r.elevation_profile && typeof showElevationProfile === 'function') {
-                showElevationProfile(r.elevation_profile);
+                showElevationProfile(r.elevation_profile, r.earthworks);
             }
 
             // Güzergah Denetim panelini doldur
@@ -1079,6 +1306,10 @@ async function startAnalysisProcess() {
             const fab = document.getElementById('route-edit-fab');
             if (fab) fab.classList.remove('hidden');
         } else { toast(r.error || 'Hata', 'err'); }
+            // ── ZOOM-ADAPTİF GENİŞLİK: road-renderer.js modülüne devredildi ──
+            GeoRoadRenderer.attachZoomListener(map, () => routeLayer);
+            map.fire('zoomend');
+
     } catch (e) {
         console.error(e); toast('Bağlantı hatası', 'err');
         const lo = document.getElementById('analysis-loading');
@@ -1087,335 +1318,9 @@ async function startAnalysisProcess() {
     anaBtn.disabled = false; anaBtn.innerHTML = '<span class="material-icons-round">insights</span>Analiz Et';
 };
 
-// ═══════════════════════════════════════════
-// LANE & REGION PLANNER
-// ═══════════════════════════════════════════
 // UI Elements
 const fabRoute = document.getElementById('fab-edit-route');
-const fabLanes = document.getElementById('fab-edit-lanes');
 const routeFab = document.getElementById('route-edit-fab');
-
-const laneEditBar = document.getElementById('lane-edit-bar');
-const leDoneBtn = document.getElementById('le-done-btn');
-const leCancelBtn = document.getElementById('le-cancel-btn');
-
-let isLaneMode = false;
-let laneSplitIndices = [];
-let laneSegmentLanes = [];
-let laneSegmentSlopes = [];
-let lanePolylines = [];
-let laneSplitMarkers = [];
-let laneLabelMarkers = [];
-
-// MODAL VARS
-let currentSegmentIndex = null;
-const scmPanel = document.getElementById('segment-config-modal');
-const lVal = document.getElementById('scm-lane-val');
-const sVal = document.getElementById('scm-slope-val');
-
-if (fabLanes) {
-    fabLanes.addEventListener('click', () => {
-        if (!routeLayer || !window.GEO.data) return toast('Önce bir rota analizi yapın', 'err');
-        if (isEditMode) exitEditMode(false);
-        if (isLaneMode) exitLaneMode(false); else enterLaneMode();
-    });
-}
-
-function enterLaneMode() {
-    isLaneMode = true;
-
-    laneEditBar.classList.remove('hidden');
-    wpPanel.classList.add('hidden');
-    document.querySelectorAll('.fp').forEach(p => p.classList.remove('open'));
-
-    const lg = document.getElementById('lane-legend');
-    if (lg) {
-        lg.innerHTML = '<div class="ll-title"><span class="material-icons-round">palette</span> Şerit Renkleri</div>';
-        for (let i = 1; i <= 7; i++) {
-            lg.innerHTML += `<div class="ll-item"><div class="ll-swatch" style="background:${LANE_COLORS[i]};"></div><span>${i} Şerit</span></div>`;
-        }
-        lg.classList.remove('hidden');
-    }
-
-    const coords = window.GEO.data.route.coords;
-    if (!originalRouteCoords) originalRouteCoords = coords;
-
-    // Initial splits
-    laneSplitIndices = [0, coords.length - 1];
-
-    if (window.GEO.data.lanesConfig) {
-        laneSplitIndices = [...window.GEO.data.lanesConfig.indices];
-        laneSegmentLanes = [...window.GEO.data.lanesConfig.lanes];
-        laneSegmentSlopes = window.GEO.data.lanesConfig.slopes ? [...window.GEO.data.lanesConfig.slopes] : Array(laneSplitIndices.length - 1).fill(8);
-    } else {
-        laneSegmentLanes = [2]; // Default 2
-        laneSegmentSlopes = [8]; // Default 8 max slope
-    }
-
-    routeLayer.setStyle({ opacity: 0 });
-    renderLaneSegments();
-    toast('Rotaya tıklayarak bölgelere ayırın.', 'inf');
-}
-
-function exitLaneMode(apply) {
-    isLaneMode = false;
-    laneEditBar.classList.add('hidden');
-    if (scmPanel) scmPanel.classList.add('hidden'); // Ensure modal is closed
-
-    const lg = document.getElementById('lane-legend');
-    if (lg) lg.classList.add('hidden');
-
-    clearLaneRender();
-    routeLayer.setStyle({ opacity: 0.85 });
-
-    if (apply) {
-        toast('Şerit maliyetleri hesaplanıyor...', 'inf');
-        calculateLaneCost();
-    }
-}
-
-leDoneBtn.addEventListener('click', () => exitLaneMode(true));
-leCancelBtn.addEventListener('click', () => exitLaneMode(false));
-
-let laneSelectionStart = null;
-let laneSelectionEnd = null;
-let laneHighlightPolyline = null;
-
-function clearLaneRender() {
-    lanePolylines.forEach(p => map.removeLayer(p));
-    laneSplitMarkers.forEach(m => map.removeLayer(m));
-    laneLabelMarkers.forEach(m => map.removeLayer(m));
-    if (laneHighlightPolyline) { map.removeLayer(laneHighlightPolyline); laneHighlightPolyline = null; }
-    lanePolylines = [];
-    laneSplitMarkers = [];
-    laneLabelMarkers = [];
-    laneSelectionStart = null;
-    laneSelectionEnd = null;
-}
-
-const LANE_COLORS = {
-    1: '#94a3b8', 2: '#38bdf8', 3: '#4ade80',
-    4: '#34d399', 5: '#facc15', 6: '#fb923c', 7: '#f43f5e'
-};
-
-function renderLaneSegments() {
-    clearLaneRender();
-    if (scmPanel) scmPanel.classList.add('hidden');
-    const coords = originalRouteCoords;
-
-    // Split nodes visually removed to prefer range selection
-
-    for (let i = 0; i < laneSplitIndices.length - 1; i++) {
-        const startIdx = laneSplitIndices[i];
-        const endIdx = laneSplitIndices[i + 1];
-
-        const segCoords = coords.slice(startIdx, endIdx + 1).map(c => [c[0], c[1]]);
-        const lanes = laneSegmentLanes[i] || 2;
-        const slope = laneSegmentSlopes[i] || 8;
-        const color = LANE_COLORS[lanes] || '#0ea5e9';
-
-        const line = L.polyline(segCoords, {
-            color: color, weight: 6, opacity: 0.9, lineJoin: 'round', className: 'lane-segment-line'
-        }).addTo(map);
-
-        line.on('click', (e) => {
-            L.DomEvent.stopPropagation(e);
-            let closestDist = Infinity, closestIdx = startIdx;
-            for (let j = startIdx; j <= endIdx; j++) {
-                const pt = L.latLng(coords[j][0], coords[j][1]);
-                const d = pt.distanceTo(e.latlng);
-                if (d < closestDist) { closestDist = d; closestIdx = j; }
-            }
-
-            if (laneSelectionStart === null) {
-                laneSelectionStart = closestIdx;
-                toast('1. Nokta seçildi. Şimdi bitiş noktasını seçin.', 'inf');
-            } else {
-                laneSelectionEnd = closestIdx;
-                const idx1 = Math.min(laneSelectionStart, laneSelectionEnd);
-                const idx2 = Math.max(laneSelectionStart, laneSelectionEnd);
-
-                if (laneHighlightPolyline) map.removeLayer(laneHighlightPolyline);
-                const rangeCoords = coords.slice(idx1, idx2 + 1).map(c => [c[0], c[1]]);
-                laneHighlightPolyline = L.polyline(rangeCoords, { color: '#fff', weight: 8, opacity: 0.9, dashArray: '10, 15' }).addTo(map);
-
-                openSegmentModalForRange(idx1, idx2);
-            }
-        });
-        lanePolylines.push(line);
-
-        const midIdx = startIdx + Math.floor((endIdx - startIdx) / 2);
-        const midLatlng = [coords[midIdx][0], coords[midIdx][1]];
-
-        const lbl = L.marker(midLatlng, {
-            icon: L.divIcon({
-                className: '',
-                html: `<div style="background:${color}; width:28px; height:28px; border-radius:50%; display:flex; align-items:center; justify-content:center; border:2px solid #fff; box-shadow:0 4px 10px rgba(0,0,0,0.3); color:#fff; cursor:pointer;" title="Ayarları Düzenle">⚙️</div>`,
-                iconSize: [28, 28], iconAnchor: [14, 14]
-            })
-        }).addTo(map);
-
-        lbl.on('click', (e) => {
-            L.DomEvent.stopPropagation(e);
-            laneSelectionStart = startIdx;
-            laneSelectionEnd = endIdx;
-            if (laneHighlightPolyline) map.removeLayer(laneHighlightPolyline);
-            const rangeCoords = coords.slice(startIdx, endIdx + 1).map(c => [c[0], c[1]]);
-            laneHighlightPolyline = L.polyline(rangeCoords, { color: '#fff', weight: 8, opacity: 0.9, dashArray: '10, 15' }).addTo(map);
-            openSegmentModalForRange(startIdx, endIdx);
-        });
-        laneLabelMarkers.push(lbl);
-    }
-}
-
-// Modal Logic
-function openSegmentModalForRange(start, end) {
-    currentSegmentIndex = { start, end };
-
-    const mid = start + Math.floor((end - start) / 2);
-    let existingLanes = 2, existingSlope = 8;
-    for (let i = 0; i < laneSplitIndices.length - 1; i++) {
-        if (mid >= laneSplitIndices[i] && mid <= laneSplitIndices[i + 1]) {
-            existingLanes = laneSegmentLanes[i] || 2;
-            existingSlope = laneSegmentSlopes[i] || 8;
-            break;
-        }
-    }
-
-    lVal.textContent = existingLanes;
-    sVal.textContent = (existingSlope) + '%';
-    scmPanel.classList.remove('hidden');
-}
-
-document.getElementById('scm-close')?.addEventListener('click', () => {
-    scmPanel.classList.add('hidden');
-    if (laneHighlightPolyline) { map.removeLayer(laneHighlightPolyline); laneHighlightPolyline = null; }
-    laneSelectionStart = null;
-    laneSelectionEnd = null;
-    currentSegmentIndex = null;
-});
-document.getElementById('scm-lane-dec')?.addEventListener('click', () => {
-    let v = parseInt(lVal.textContent);
-    if (v > 1) lVal.textContent = v - 1;
-});
-document.getElementById('scm-lane-inc')?.addEventListener('click', () => {
-    let v = parseInt(lVal.textContent);
-    if (v < 7) lVal.textContent = v + 1;
-});
-document.getElementById('scm-slope-dec')?.addEventListener('click', () => {
-    let v = parseInt(sVal.textContent);
-    if (v > 3) sVal.textContent = (v - 1) + '%';
-});
-document.getElementById('scm-slope-inc')?.addEventListener('click', () => {
-    let v = parseInt(sVal.textContent);
-    if (v < 25) sVal.textContent = (v + 1) + '%';
-});
-document.getElementById('scm-apply')?.addEventListener('click', () => {
-    if (typeof currentSegmentIndex === 'object' && currentSegmentIndex !== null) {
-        const { start, end } = currentSegmentIndex;
-        const newLanes = parseInt(lVal.textContent);
-        const newSlope = parseInt(sVal.textContent);
-
-        applySettingsToRange(start, end, newLanes, newSlope);
-
-        scmPanel.classList.add('hidden');
-        renderLaneSegments();
-    }
-});
-
-function applySettingsToRange(startIdx, endIdx, lanes, slope) {
-    const coords = originalRouteCoords;
-    const pLanes = Array(coords.length).fill(2);
-    const pSlopes = Array(coords.length).fill(8);
-
-    for (let i = 0; i < laneSplitIndices.length - 1; i++) {
-        const s = laneSplitIndices[i];
-        const e = laneSplitIndices[i + 1];
-        const l = laneSegmentLanes[i] || 2;
-        const sl = laneSegmentSlopes[i] || 8;
-        for (let j = s; j <= e; j++) {
-            pLanes[j] = l;
-            pSlopes[j] = sl;
-        }
-    }
-
-    for (let j = startIdx; j <= endIdx; j++) {
-        pLanes[j] = lanes;
-        pSlopes[j] = slope;
-    }
-
-    laneSplitIndices = [0];
-    laneSegmentLanes = [];
-    laneSegmentSlopes = [];
-
-    let currentLanes = pLanes[0];
-    let currentSlope = pSlopes[0];
-
-    for (let i = 1; i < coords.length; i++) {
-        if (pLanes[i] !== currentLanes || pSlopes[i] !== currentSlope) {
-            laneSplitIndices.push(i);
-            laneSegmentLanes.push(currentLanes);
-            laneSegmentSlopes.push(currentSlope);
-            currentLanes = pLanes[i];
-            currentSlope = pSlopes[i];
-        }
-    }
-
-    laneSplitIndices.push(coords.length - 1);
-    laneSegmentLanes.push(currentLanes);
-    laneSegmentSlopes.push(currentSlope);
-}
-
-document.getElementById('fab-toggle-graph')?.addEventListener('click', () => {
-    const ep = document.getElementById('elev-profile');
-    if (ep) {
-        if (ep.classList.contains('hidden')) {
-            ep.classList.remove('hidden');
-        } else {
-            ep.classList.add('hidden');
-        }
-    }
-});
-
-async function calculateLaneCost() {
-    const coords = originalRouteCoords;
-    const segments = [];
-
-    for (let i = 0; i < laneSplitIndices.length - 1; i++) {
-        const startIdx = laneSplitIndices[i];
-        const endIdx = laneSplitIndices[i + 1];
-        let dMs = 0;
-        for (let j = startIdx; j < endIdx; j++) {
-            const p1 = L.latLng(coords[j][0], coords[j][1]);
-            const p2 = L.latLng(coords[j + 1][0], coords[j + 1][1]);
-            dMs += p1.distanceTo(p2);
-        }
-        segments.push({
-            distance_km: Math.max(0.001, dMs / 1000.0),
-            lanes: laneSegmentLanes[i] || 2,
-            max_slope: laneSegmentSlopes[i] || 8
-        });
-    }
-
-    window.GEO.data.lanesConfig = { indices: laneSplitIndices, lanes: laneSegmentLanes, slopes: laneSegmentSlopes, segments };
-
-    try {
-        const res = await eel.recalculate_cost(window.GEO.data.route, 2, segments)();
-        if (res.status === 'success') {
-            window.GEO.data.cost_data = res.cost_data;
-            if (typeof renderAllPanels === 'function') {
-                renderAllPanels(window.GEO.data);
-            }
-            toast('Şerit konfigürasyonu uygulandı ve maliyet güncellendi!', 'ok');
-            document.getElementById('fp-cost').classList.add('open'); // Raporu görmek için otomatik açalım
-        } else {
-            toast('Maliyet hesaplanırken hata oluştu.', 'err');
-        }
-    } catch (e) {
-        console.error(e);
-        toast('Hata', 'err');
-    }
-}
 
 // ═══════════════════════════════════════════
 // ROUTE EDITING
@@ -1427,7 +1332,6 @@ const reCancelBtn = document.getElementById('re-cancel-btn');
 if (fabRoute) {
     fabRoute.addEventListener('click', () => {
         if (!routeLayer || !window.GEO.data) return toast('Önce bir rota analizi yapın', 'err');
-        if (isLaneMode) exitLaneMode(false);
         if (isEditMode) exitEditMode(false); else enterEditMode();
     });
 }
@@ -1629,26 +1533,33 @@ cpCloseBtn.addEventListener('click', () => {
     criticalBtn.classList.remove('active');
 });
 
-function renderCriticalPoints(points) {
-    // Clear old markers
-    if (criticalClusterGroup) {
-        criticalClusterGroup.clearLayers();
-    } else {
-        criticalClusterGroup = L.markerClusterGroup({
-            spiderfyOnMaxZoom: true,
-            showCoverageOnHover: false,
-            zoomToBoundsOnClick: true,
-            maxClusterRadius: 35, // Group markers if they are closer than 35px
-            iconCreateFunction: function(cluster) {
-                return L.divIcon({
-                    html: `<div class="cluster-icon" style="background:var(--grad1); color:#fff; width:34px; height:34px; border-radius:50%; display:flex; align-items:center; justify-content:center; font-weight:700; box-shadow:0 4px 12px rgba(0,0,0,0.3); border:2px solid #fff;">${cluster.getChildCount()}</div>`,
-                    className: '',
-                    iconSize: L.point(34, 34)
-                });
+const fabToggleGraph = document.getElementById('fab-toggle-graph');
+if (fabToggleGraph) {
+    fabToggleGraph.addEventListener('click', () => {
+        const panel = document.getElementById('elev-profile');
+        if (panel) {
+            if (panel.classList.contains('hidden')) {
+                // If we have data stored from the last run, show it
+                if (window.lastElevationData) {
+                    if (window.showElevationProfile) window.showElevationProfile(window.lastElevationData, window.lastEarthworksData);
+                } else {
+                    panel.classList.remove('hidden');
+                }
+            } else {
+                panel.classList.add('hidden');
             }
-        });
-        map.addLayer(criticalClusterGroup);
+        }
+    });
+}
+
+function renderCriticalPoints(points) {
+    // Kümeleme (Clustering) iptal edildi. Uyarı baloncukları haritada tam noktasına sabitlenecek.
+    if (!window.criticalLayerGroup) {
+        window.criticalLayerGroup = L.layerGroup();
+        map.addLayer(window.criticalLayerGroup);
     }
+    
+    criticalClusterGroup = window.criticalLayerGroup;
     criticalMarkers = [];
 
     const cpBody = document.getElementById('cp-body');
@@ -1664,7 +1575,8 @@ function renderCriticalPoints(points) {
             'warning': 'warning',
             'danger': 'dangerous',
             'info': 'lightbulb',
-            'success': 'tips_and_updates'
+            'success': 'tips_and_updates',
+            'settlement': 'home'
         }[typeClass] || 'info';
 
         html += `
@@ -1689,7 +1601,19 @@ function renderCriticalPoints(points) {
                 iconSize: [28, 28],
                 iconAnchor: [14, 14]
             });
-            const marker = L.marker([pt.lat, pt.lng], { icon: mIcon });
+
+            // Marker'ı yumuşatılmış yola (spline) oturt (böylece rotadan uzakta havada kalmaz)
+            let renderLat = pt.lat;
+            let renderLng = pt.lng;
+            if (window.lastGlobalSmoothed) {
+                let minD = Infinity;
+                for (let j = 0; j < window.lastGlobalSmoothed.length; j++) {
+                    const d = Math.pow(window.lastGlobalSmoothed[j][0] - pt.lat, 2) + Math.pow(window.lastGlobalSmoothed[j][1] - pt.lng, 2);
+                    if (d < minD) { minD = d; renderLat = window.lastGlobalSmoothed[j][0]; renderLng = window.lastGlobalSmoothed[j][1]; }
+                }
+            }
+
+            const marker = L.marker([renderLat, renderLng], { icon: mIcon });
             marker.bindPopup(`<div style="min-width:180px"><strong>${pt.title}</strong><br><small style="color:#666">${pt.km} km</small><p style="margin:6px 0 0;font-size:12px">${pt.description}</p></div>`, {
                 className: 'cp-popup',
                 maxWidth: 250
@@ -1725,6 +1649,7 @@ clrBtn.addEventListener('click', () => {
     if (startMarker) { map.removeLayer(startMarker); startMarker = null; }
     if (endMarker) { map.removeLayer(endMarker); endMarker = null; }
     if (routeLayer) { map.removeLayer(routeLayer); routeLayer = null; }
+    if (window.junctionLayerGroup) { map.removeLayer(window.junctionLayerGroup); window.junctionLayerGroup = null; }
     // Clear waypoints
     waypoints.forEach(wp => { if (wp.marker) map.removeLayer(wp.marker); });
     waypoints = [];

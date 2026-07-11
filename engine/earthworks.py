@@ -163,3 +163,77 @@ def suggest_retaining_wall(slope_height_m, soil_condition="normal", space_constr
         "suggested_type": suggestion,
         "all_types": walls
     }
+
+def calculate_earthworks_volume(elevation_profile, platform_width_m, subgrade_thickness_m=0.60, shrinkage_factor=0.15, side_slope=2.0):
+    """
+    Ortalama Alanlar Yöntemi (Average End Area Method) ile Yarma ve Dolgu hacimlerini hesaplar.
+    
+    Subgrade (Altyapı) dolgusu: Yolun sağlamlığı için her halükarda serilen sabit tabaka.
+    Geometrik Dolgu: Proje kotunu sağlamak için gereken dolgu.
+    """
+    total_cut_m3 = 0.0
+    total_fill_geometric_m3 = 0.0
+    total_fill_subgrade_m3 = 0.0
+    
+    if not elevation_profile or len(elevation_profile) < 2:
+        return {
+            "total_cut_m3": 0, "total_fill_geometric_m3": 0, "total_fill_subgrade_m3": 0,
+            "fill_geometric_required_m3": 0, "fill_subgrade_required_m3": 0,
+            "total_fill_required_m3": 0, "net_volume_m3": 0, "platform_width_m": platform_width_m
+        }
+
+    # Trapezoid kesit alanı hesabı
+    def _calc_area(h_diff):
+        h_abs = abs(h_diff)
+        return (platform_width_m * h_abs) + (side_slope * (h_abs ** 2))
+
+    p0 = elevation_profile[0]
+    h0 = p0.get("road_elev", p0.get("elev", 0)) - p0.get("elev", 0)
+    
+    area_cut_0 = _calc_area(h0) if h0 < -0.05 else 0
+    area_fill_0 = _calc_area(h0) if h0 > 0.05 else 0
+
+    for i in range(1, len(elevation_profile)):
+        p1 = elevation_profile[i]
+        
+        # Mesafe (L) metre cinsinden
+        L = (p1.get("km", 0) - p0.get("km", 0)) * 1000.0
+        if L <= 0:
+            continue
+            
+        h1 = p1.get("road_elev", p1.get("elev", 0)) - p1.get("elev", 0)
+        
+        area_cut_1 = _calc_area(h1) if h1 < -0.05 else 0
+        area_fill_1 = _calc_area(h1) if h1 > 0.05 else 0
+        
+        # Ortalama Alanlar Formülü: V = ((A1 + A2) / 2) * L
+        vol_cut = ((area_cut_0 + area_cut_1) / 2.0) * L
+        vol_fill = ((area_fill_0 + area_fill_1) / 2.0) * L
+        
+        total_cut_m3 += vol_cut
+        total_fill_geometric_m3 += vol_fill
+        
+        # Altyapı/Platform dolgusu hacmi (sabit kesit * L)
+        vol_subgrade = platform_width_m * subgrade_thickness_m * L
+        total_fill_subgrade_m3 += vol_subgrade
+        
+        p0 = p1
+        area_cut_0 = area_cut_1
+        area_fill_0 = area_fill_1
+        
+    # Sıkışma Faktörü Uygulaması (Gerekli Malzeme = Hesaplanan / (1 - Sf))
+    fill_geometric_required = total_fill_geometric_m3 / (1.0 - shrinkage_factor)
+    fill_subgrade_required = total_fill_subgrade_m3 / (1.0 - shrinkage_factor)
+    total_fill_required = fill_geometric_required + fill_subgrade_required
+    
+    return {
+        "total_cut_m3": round(total_cut_m3, 0),
+        "total_fill_geometric_m3": round(total_fill_geometric_m3, 0),
+        "total_fill_subgrade_m3": round(total_fill_subgrade_m3, 0),
+        "shrinkage_factor": shrinkage_factor,
+        "fill_geometric_required_m3": round(fill_geometric_required, 0),
+        "fill_subgrade_required_m3": round(fill_subgrade_required, 0),
+        "total_fill_required_m3": round(total_fill_required, 0),
+        "net_volume_m3": round(total_cut_m3 - total_fill_required, 0),
+        "platform_width_m": platform_width_m
+    }

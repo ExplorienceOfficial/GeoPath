@@ -146,11 +146,10 @@ def evaluate_strategies(greenfield_path, brownfield_path, layers, road_class="de
     g_total = sum(g_scores[k] * KGM_CRITERIA_WEIGHTS[k] for k in KGM_CRITERIA_WEIGHTS)
     b_total = sum(b_scores[k] * KGM_CRITERIA_WEIGHTS[k] for k in KGM_CRITERIA_WEIGHTS)
     
-    # İnce ayar: Mevcut yol (Brownfield) senaryosuna +12 puanlık stratejik avantaj.
-    # Bu sayede normal şartlarda mevcut yolu tercih eder ancak yeni rota GERÇEKTEN
-    # çok büyük bir avantaj (ör. devasa bir dağı dolaşmak yerine kısa bir tünel) 
-    # sağlıyorsa Greenfield seçilir.
-    b_total += 12.0  
+    # İnce ayar: Mevcut yol (Brownfield) senaryosuna +35 puanlık stratejik avantaj.
+    # Bu sayede algoritma eğer altta hazır bir yol (köy yolu bile olsa) varsa onu 
+    # kullanmayı ŞİDDETLE tercih eder. Greenfield ancak mevcut yol imkansızsa seçilir.
+    b_total += 35.0  
     
     # ── Karar ──
     reasons = []

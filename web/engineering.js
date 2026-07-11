@@ -4,6 +4,7 @@
    ═══════════════════════════════════════════════════════════════════════ */
 
 function renderEngineeringPanels(result) {
+    renderLaneDesignPanel(result);
     renderConstructionPanel(result);
     renderEIAPanel(result);
     renderLandslidePanel(result);
@@ -191,5 +192,192 @@ function renderStructuresPanel(result) {
             `;
         });
     }
+    body.innerHTML = html;
+}
+
+// ── ŞERİT SAYISI ANALİZİ (AASHTO/KGM) ──
+function renderLaneDesignPanel(result) {
+    const body = document.getElementById('lane-design-body');
+    if (!body) return;
+    const ld = result.lane_design;
+    if (!ld) {
+        body.innerHTML = '<div class="fp-empty"><span class="material-icons-round">add_road</span><p>Şerit analizi verisi yok</p></div>';
+        return;
+    }
+
+    const fs = ld.formula_steps;
+    const los = ld.los_analysis;
+    const params = ld.parameters;
+    const cb = ld.cost_benefit;
+
+    // LOS renkleri
+    const losColors = { A:'#10b981', B:'#22d3ee', C:'#f59e0b', D:'#f97316', E:'#ef4444', F:'#dc2626' };
+    const losColor = losColors[los.achieved_los] || '#888';
+    const targetColor = losColors[los.target_los] || '#888';
+
+    let html = '';
+
+    // ── 1. BÜyük Özet Kartı ──
+    html += `
+        <div class="eng-summary-card" style="border-left:3px solid #8b5cf6">
+            <div style="display:flex; align-items:center; gap:16px; flex-wrap:wrap">
+                <div style="text-align:center; min-width:80px">
+                    <div style="font-size:42px; font-weight:800; color:#8b5cf6; line-height:1">${ld.optimal_lanes}</div>
+                    <div style="font-size:11px; color:var(--t3); margin-top:4px">ŞERİT</div>
+                    <div style="font-size:10px; color:var(--t3)">${ld.is_divided ? 'Bölünmüş' : 'Bölünmemiş'}</div>
+                </div>
+                <div style="flex:1; min-width:200px">
+                    <div style="display:flex; gap:12px; flex-wrap:wrap; margin-bottom:8px">
+                        <span class="ep-stat-badge" style="background:${losColor}22; color:${losColor}; font-weight:700; padding:4px 10px; border-radius:8px; font-size:13px">
+                            LOS ${los.achieved_los}
+                        </span>
+                        <span class="ep-stat-badge" style="background:var(--s1); padding:4px 10px; border-radius:8px; font-size:12px; color:var(--t2)">
+                            v/c = ${los.vc_ratio}
+                        </span>
+                        <span class="ep-stat-badge" style="background:var(--s1); padding:4px 10px; border-radius:8px; font-size:12px; color:var(--t2)">
+                            ${params.terrain_label} Arazi
+                        </span>
+                    </div>
+                    <div style="font-size:12px; color:var(--t3); line-height:1.5">
+                        ${los.target_met 
+                            ? `<span style="color:#10b981">✓</span> Hedef LOS ${los.target_los} karşılanıyor` 
+                            : `<span style="color:#ef4444">✗</span> Hedef LOS ${los.target_los} karşılanamıyor!`
+                        }
+                        &nbsp;·&nbsp; Yer: ${params.distance_km} km &nbsp;·&nbsp; Ağır Araç: %${params.heavy_vehicle_pct}
+                    </div>
+                </div>
+            </div>
+        </div>
+    `;
+
+    // ── 2. AADT Projeksiyonu ──
+    html += `
+        <div style="background:var(--s1); border-radius:10px; padding:12px 14px; margin-bottom:10px">
+            <div style="font-size:12px; font-weight:600; color:var(--t2); margin-bottom:8px">
+                <span class="material-icons-round" style="font-size:16px; vertical-align:-3px; color:#8b5cf6">trending_up</span>
+                YOGT Projeksiyonu (${fs.projection_years} Yıl)
+            </div>
+            <div style="display:flex; align-items:center; gap:8px">
+                <div style="text-align:center">
+                    <div style="font-size:18px; font-weight:700; color:var(--t1)">${fs.aadt_current.toLocaleString('tr-TR')}</div>
+                    <div style="font-size:10px; color:var(--t3)">Mevcut (araç/gün)</div>
+                </div>
+                <div style="flex:1; height:2px; background:linear-gradient(90deg, #8b5cf6, #ec4899); border-radius:2px; position:relative">
+                    <span class="material-icons-round" style="position:absolute; top:-9px; right:-4px; font-size:18px; color:#ec4899">arrow_forward</span>
+                </div>
+                <div style="text-align:center">
+                    <div style="font-size:18px; font-weight:700; color:#ec4899">${fs.aadt_projected.toLocaleString('tr-TR')}</div>
+                    <div style="font-size:10px; color:var(--t3)">${fs.projection_years} Yıl Sonra</div>
+                </div>
+            </div>
+            <div style="font-size:10px; color:var(--t3); margin-top:6px; text-align:center">
+                Yıllık büyüme oranı: %${fs.growth_rate_pct}
+            </div>
+        </div>
+    `;
+
+    // ── 3. Formül Adımları Tablosu ──
+    html += `
+        <div style="background:var(--s1); border-radius:10px; padding:12px 14px; margin-bottom:10px">
+            <div style="font-size:12px; font-weight:600; color:var(--t2); margin-bottom:10px">
+                <span class="material-icons-round" style="font-size:16px; vertical-align:-3px; color:#8b5cf6">calculate</span>
+                Formül: N = DDHV / (c<sub>i</sub> × f<sub>w</sub> × f<sub>HV</sub> × f<sub>p</sub>)
+            </div>
+            <table style="width:100%; font-size:11px; border-collapse:collapse">
+                <tr style="border-bottom:1px solid var(--s2)">
+                    <td style="padding:5px 0; color:var(--t3)">DHV = YOGT × K</td>
+                    <td style="padding:5px 0; text-align:right; font-weight:600; color:var(--t1)">${fs.aadt_projected.toLocaleString('tr-TR')} × ${fs.K_factor} = <strong>${fs.DHV.toLocaleString('tr-TR')}</strong> araç/saat</td>
+                </tr>
+                <tr style="border-bottom:1px solid var(--s2)">
+                    <td style="padding:5px 0; color:var(--t3)">DDHV = DHV × D</td>
+                    <td style="padding:5px 0; text-align:right; font-weight:600; color:var(--t1)">${fs.DHV.toLocaleString('tr-TR')} × ${fs.D_factor} = <strong>${fs.DDHV.toLocaleString('tr-TR')}</strong> araç/saat</td>
+                </tr>
+                <tr style="border-bottom:1px solid var(--s2)">
+                    <td style="padding:5px 0; color:var(--t3)">c<sub>i</sub> (İdeal Kapasite, LOS ${los.target_los})</td>
+                    <td style="padding:5px 0; text-align:right; font-weight:600; color:var(--t1)"><strong>${fs.c_i}</strong> araç/saat/şerit</td>
+                </tr>
+                <tr style="border-bottom:1px solid var(--s2)">
+                    <td style="padding:5px 0; color:var(--t3)">f<sub>w</sub> (Şerit Genişliği: ${params.lane_width_m}m)</td>
+                    <td style="padding:5px 0; text-align:right; font-weight:600; color:var(--t1)">${fs.f_w}</td>
+                </tr>
+                <tr style="border-bottom:1px solid var(--s2)">
+                    <td style="padding:5px 0; color:var(--t3)">f<sub>HV</sub> (Ağır Araç %${params.heavy_vehicle_pct}, PCE=${params.pce_value})</td>
+                    <td style="padding:5px 0; text-align:right; font-weight:600; color:var(--t1)">${fs.f_HV}</td>
+                </tr>
+                <tr style="border-bottom:1px solid var(--s2)">
+                    <td style="padding:5px 0; color:var(--t3)">f<sub>p</sub> (Sürücü Popülasyonu)</td>
+                    <td style="padding:5px 0; text-align:right; font-weight:600; color:var(--t1)">${fs.f_p}</td>
+                </tr>
+                <tr style="background:rgba(139,92,246,0.08); border-radius:6px">
+                    <td style="padding:8px 0; font-weight:700; color:#8b5cf6">N = DDHV / (c<sub>i</sub>×f<sub>w</sub>×f<sub>HV</sub>×f<sub>p</sub>)</td>
+                    <td style="padding:8px 0; text-align:right; font-weight:800; font-size:14px; color:#8b5cf6">
+                        ${fs.DDHV} / ${fs.effective_capacity} = <strong>${fs.N_raw}</strong>
+                        → ⌈${fs.N_raw}⌉ = ${fs.N_directional} şerit/yön → <strong>${fs.N_total} şerit toplam</strong>
+                    </td>
+                </tr>
+            </table>
+        </div>
+    `;
+
+    // ── 4. Tırmanma Şeridi Önerileri ──
+    if (ld.climbing_lanes && ld.climbing_lanes.length > 0) {
+        html += `
+            <div style="background:rgba(251,191,36,0.08); border-radius:10px; padding:12px 14px; margin-bottom:10px; border-left:3px solid #fbbf24">
+                <div style="font-size:12px; font-weight:600; color:#f59e0b; margin-bottom:8px">
+                    <span class="material-icons-round" style="font-size:16px; vertical-align:-3px">local_shipping</span>
+                    Tırmanma Şeridi Önerileri (${ld.climbing_lanes.length} bölge)
+                </div>
+        `;
+        ld.climbing_lanes.forEach(cl => {
+            html += `
+                <div style="background:var(--s1); border-radius:8px; padding:8px 12px; margin-bottom:6px; font-size:11px">
+                    <div style="font-weight:600; color:var(--t1); margin-bottom:4px">
+                        Km ${cl.start_km} – ${cl.end_km} &nbsp;·&nbsp; ${cl.length_m}m &nbsp;·&nbsp; Ort. %${cl.avg_grade_pct}
+                    </div>
+                    <div style="color:var(--t3)">${cl.reason}</div>
+                </div>
+            `;
+        });
+        html += '</div>';
+    }
+
+    // ── 5. Maliyet-Fayda Özeti ──
+    if (cb) {
+        const recColors = { standard:'#10b981', climbing_lane_alternative:'#f59e0b', consider_lower:'#3b82f6' };
+        const recIcons = { standard:'check_circle', climbing_lane_alternative:'lightbulb', consider_lower:'savings' };
+        html += `
+            <div style="background:var(--s1); border-radius:10px; padding:12px 14px; margin-bottom:10px">
+                <div style="font-size:12px; font-weight:600; color:var(--t2); margin-bottom:8px">
+                    <span class="material-icons-round" style="font-size:16px; vertical-align:-3px; color:${recColors[cb.recommendation] || '#888'}">
+                        ${recIcons[cb.recommendation] || 'info'}
+                    </span>
+                    Maliyet-Fayda Değerlendirmesi
+                </div>
+                <div style="font-size:11px; color:var(--t2); line-height:1.6">
+                    ${cb.recommendation_text}
+                </div>
+                ${cb.estimated_extra_cost_mtl > 0 ? `
+                    <div style="display:flex; gap:16px; margin-top:8px; font-size:11px; color:var(--t3)">
+                        <span>Ek şerit maliyeti: <strong>${cb.estimated_extra_cost_mtl} M₺</strong></span>
+                        ${cb.climbing_total_km > 0 ? `<span>Tırmanma şeridi alt.: <strong>${cb.climbing_lane_cost_mtl} M₺</strong></span>` : ''}
+                    </div>
+                ` : ''}
+            </div>
+        `;
+    }
+
+    // ── 6. Karar Gerekçesi ──
+    if (ld.rationale) {
+        html += `
+            <div style="background:var(--s1); border-radius:10px; padding:12px 14px; margin-bottom:10px">
+                <div style="font-size:12px; font-weight:600; color:var(--t2); margin-bottom:6px">
+                    <span class="material-icons-round" style="font-size:16px; vertical-align:-3px; color:#8b5cf6">gavel</span>
+                    Mühendislik Karar Gerekçesi
+                </div>
+                <div style="font-size:11px; color:var(--t3); line-height:1.6">${ld.rationale}</div>
+            </div>
+        `;
+    }
+
     body.innerHTML = html;
 }

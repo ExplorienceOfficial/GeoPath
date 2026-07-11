@@ -86,7 +86,7 @@ def fetch_seismic_risk(bounds, grid_size, progress_cb=None):
                  Başarısız olursa None döner.
     """
     if progress_cb:
-        progress_cb("🌍 USGS deprem verileri çekiliyor...")
+        progress_cb("🌍 Bölgesel fay hattı ve sismik risk verileri derleniyor...")
 
     # Sorgulama alanını biraz genişlet (yakın depremler de etkili)
     lat_pad = (bounds[1][0] - bounds[0][0]) * 0.5

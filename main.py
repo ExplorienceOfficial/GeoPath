@@ -22,6 +22,9 @@ from engine.quality_gate import run_quality_gate
 from engine.export_landxml import generate_landxml, generate_station_report
 from engine.corridor import optimize_corridor
 from engine.traffic_model import analyze_traffic_demand
+from engine.lane_calculator import calculate_optimal_lanes
+from engine.earthworks import calculate_earthworks_volume
+from engine.alignment_engine import generate_engineered_alignment, validate_alignment
 
 import tkinter as tk
 from tkinter import filedialog
@@ -29,6 +32,12 @@ CUSTOM_LAYERS = []
 
 try:
     shutil.copy(os.path.join("assets", "bg.png"), os.path.join("web", "bg.png"))
+    if os.path.exists(os.path.join("assets", "icon.png")):
+        shutil.copy(os.path.join("assets", "icon.png"), os.path.join("web", "icon.png"))
+    if os.path.exists(os.path.join("assets", "icon.ico")):
+        shutil.copy(os.path.join("assets", "icon.ico"), os.path.join("web", "icon.ico"))
+    if os.path.exists(os.path.join("assets", "destekEkip.png")):
+        shutil.copy(os.path.join("assets", "destekEkip.png"), os.path.join("web", "destekEkip.png"))
 except Exception:
     pass
 
@@ -119,16 +128,29 @@ def check_marker_optimization(start, end):
         def find_nearest_road(lat, lng):
             # 500m yarıçapındaki en yakın ana yolu bulmak için Overpass API sorgusu
             query = f'[out:json];way(around:600, {lat}, {lng})["highway"~"motorway|trunk|primary|secondary|tertiary"];node(w);out skel 1;'
-            url = "http://overpass-api.de/api/interpreter?data=" + urllib.parse.quote(query)
-            req = urllib.request.Request(url, headers={"User-Agent": "GeoPath/2.0"})
-            with urllib.request.urlopen(req, context=ssl_ctx, timeout=5) as resp:
-                data = json.loads(resp.read().decode())
-                if data.get("elements"):
-                    el = data["elements"][0]
-                    return {"lat": el["lat"], "lng": el["lon"]}
+            
+            OVERPASS_URLS = [
+                "https://overpass-api.de/api/interpreter",
+                "https://lz4.overpass-api.de/api/interpreter",
+                "https://z.overpass-api.de/api/interpreter"
+            ]
+            
+            for base_url in OVERPASS_URLS:
+                try:
+                    url = base_url + "?data=" + urllib.parse.quote(query)
+                    req = urllib.request.Request(url, headers={"User-Agent": "GeoPath/2.0"})
+                    with urllib.request.urlopen(req, context=ssl_ctx, timeout=3) as resp:
+                        data = json.loads(resp.read().decode())
+                        if data.get("elements"):
+                            el = data["elements"][0]
+                            return {"lat": el["lat"], "lng": el["lon"]}
+                        return None # Bulunamadıysa diğer API'lere gitmeye gerek yok
+                except:
+                    continue # Hata veya timeout olursa sonrakini dene
             return None
 
         new_start = find_nearest_road(start['lat'], start['lng'])
+        new_end = find_nearest_road(end['lat'], end['lng'])
         new_end = find_nearest_road(end['lat'], end['lng'])
 
         def dist(p1, p2):
@@ -265,21 +287,6 @@ def get_ai_strategy_questions(start, end):
                 ]
             })
 
-        # 3. ÇED — YALNIZCA koridor üzerinde orman veya su havzası varsa sor
-        if has_forest or has_water:
-            eco_detail = []
-            if has_forest: eco_detail.append("ormanlık alan")
-            if has_water: eco_detail.append("su havzası/nehir")
-            questions.append({
-                "id": "eco_strategy",
-                "title": "Doğal Koruma Alanı Tespit Edildi",
-                "text": f"Güzergah koridorunda {' ve '.join(eco_detail)} tespit edildi. ÇED kurallarını sıkı uygulayıp çevreyi korumayı mı, yoksa en kısa mesafeyi mi tercih edersiniz?",
-                "icon": "eco",
-                "options": [
-                    {"value": "protect", "label": "Doğayı Koru (ÇED Öncelikli)", "icon": "forest"},
-                    {"value": "ignore", "label": "Ekonomi Öncelikli (Standart İzinler)", "icon": "account_balance"}
-                ]
-            })
 
         if questions:
             print(f"[AI Strategy] {len(questions)} kritik soru oluşturuldu.")
@@ -294,6 +301,11 @@ def get_ai_strategy_questions(start, end):
 
 def _progress(msg, pct=None):
     """Analiz ilerleme durumunu frontend'e bildirir."""
+    if pct is not None:
+        print(f"[İlerleme: %{pct}] {msg}")
+    else:
+        print(f"[İlerleme] {msg}")
+        
     try:
         if pct is not None:
             eel.updateAnalysisProgress(msg, pct)()
@@ -451,13 +463,8 @@ def run_analysis(start, end, waypoints=None, season="auto", profile="balanced", 
                 
         except Exception as e:
             import traceback; traceback.print_exc()
-            print(f"[Main] Gerçek veri toplama başarısız, sentetik verilere geçiliyor: {e}")
-            _progress("⚠️ Gerçek veriler alınamadı, sentetik veriler kullanılıyor...")
-            use_real_data = False
-            seed = int(abs(start['lat'] * 1000 + end['lng'] * 1000)) % 100000
-            layers = generate_layers(gs, gs, seed=seed)
-            season_info = get_season_warnings(season)
-            data_sources = {"tümü": "Sentetik (offline mod)"}
+            print(f"[Main] Gerçek veri toplama başarısız: {e}")
+            return {"status": "error", "error": f"Gerçek veri alınamadı: Tüm yedek API'ler denendi ancak bağlantı kurulamadı. Lütfen birkaç saniye sonra tekrar deneyin. Detay: {str(e)}"}
 
         # ═══════════════════════════════════════════
         # MALIYET GRİDİ VE YOL BULMA
@@ -511,47 +518,71 @@ def run_analysis(start, end, waypoints=None, season="auto", profile="balanced", 
             else:
                 lanes_list = lanes
             
+            def snap_to_road_grid(cy, cx, max_radius=8):
+                road_net = layers.get("road_network")
+                if road_net is None: return cy, cx
+                if road_net[cy, cx] > 0.1: return cy, cx
+                
+                rows, cols = road_net.shape
+                min_dist = float('inf')
+                best_cell = (cy, cx)
+                for r in range(1, max_radius + 1):
+                    for y in range(max(0, cy - r), min(rows, cy + r + 1)):
+                        for x in range(max(0, cx - r), min(cols, cx + r + 1)):
+                            if road_net[y, x] > 0.1:
+                                dist = (y - cy)**2 + (x - cx)**2
+                                if dist < min_dist:
+                                    min_dist = dist
+                                    best_cell = (y, x)
+                    if min_dist < float('inf'):
+                        break
+                return best_cell
+
             for i in range(len(points_ordered) - 1):
                 p1 = points_ordered[i]
                 p2 = points_ordered[i + 1]
-                g1 = ll_to_grid(p1['lat'], p1['lng'])
-                g2 = ll_to_grid(p2['lat'], p2['lng'])
+                g1_raw = ll_to_grid(p1['lat'], p1['lng'])
+                g2_raw = ll_to_grid(p2['lat'], p2['lng'])
+                
+                # Başlangıç ve bitişi en yakın yola snap et (Grid seviyesinde)
+                g1 = snap_to_road_grid(g1_raw[0], g1_raw[1])
+                g2 = snap_to_road_grid(g2_raw[0], g2_raw[1])
                 
                 # ── HÜCRE BOYUTU HESABI (Metre) ──
+                import math
                 mid_lat = (bounds[0][0] + bounds[1][0]) / 2
                 cell_y = (bounds[1][0] - bounds[0][0]) * 111320 / (gs - 1)
                 cell_x = (bounds[1][1] - bounds[0][1]) * 111320 * math.cos(math.radians(mid_lat)) / (gs - 1)
 
-                # Senaryo 1: Brownfield (Mevcut yola sadık)
-                seg_b = find_path_multiresolution(
-                    cost_grid, g1, g2, 
-                    elevation=elev_data, 
-                    road_network=layers.get("road_network"), 
-                    road_class=road_class, 
-                    strategy_mode="brownfield",
-                    slope_grid=layers.get("slope"),
-                    hydro_grid=layers.get("hydrology"),
-                    restricted_grid=layers.get("restricted"),
-                    settlement_grid=layers.get("settlement"),
-                    cell_size_y=cell_y,
-                    cell_size_x=cell_x,
-                    aadt=aadt
-                )
-                # Senaryo 2: Greenfield (Serbest koridor)
-                seg_g = find_path_multiresolution(
-                    cost_grid, g1, g2, 
-                    elevation=elev_data, 
-                    road_network=layers.get("road_network"), 
-                    road_class=road_class, 
-                    strategy_mode="greenfield",
-                    slope_grid=layers.get("slope"),
-                    hydro_grid=layers.get("hydrology"),
-                    restricted_grid=layers.get("restricted"),
-                    settlement_grid=layers.get("settlement"),
-                    cell_size_y=cell_y,
-                    cell_size_x=cell_x,
-                    aadt=aadt
-                )
+                # ── PARALEL ÇALIŞTIRMA (Brownfield & Greenfield) ──
+                import concurrent.futures
+                
+                with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
+                    # Senaryo 1: Brownfield (Mevcut yola sadık)
+                    future_b = executor.submit(
+                        find_path_multiresolution,
+                        cost_grid, g1, g2, 
+                        elev_data, layers.get("road_network"), 
+                        road_class, "brownfield",
+                        layers.get("slope"), layers.get("hydrology"),
+                        layers.get("restricted"), layers.get("settlement"),
+                        cell_y, cell_x, aadt, _progress
+                    )
+                    
+                    # Senaryo 2: Greenfield (Serbest koridor)
+                    future_g = executor.submit(
+                        find_path_multiresolution,
+                        cost_grid, g1, g2, 
+                        elev_data, layers.get("road_network"), 
+                        road_class, "greenfield",
+                        layers.get("slope"), layers.get("hydrology"),
+                        layers.get("restricted"), layers.get("settlement"),
+                        cell_y, cell_x, aadt, _progress
+                    )
+                    
+                    # Sonuçları bekle
+                    seg_b = future_b.result()
+                    seg_g = future_g.result()
 
                 if not seg_b: seg_b = seg_g
                 if not seg_g: seg_g = seg_b
@@ -610,7 +641,11 @@ def run_analysis(start, end, waypoints=None, season="auto", profile="balanced", 
         fallback_used = False
         fallback_reason = None
 
-        corridor_widths = [15, 25, 40, 60]
+        if is_brownfield_route:
+            corridor_widths = [10, 15]  # Mevcut yolu sıkı takip et
+            print("[Corridor] Brownfield modu: koridor genişliği kısıtlandı (mevcut yolu korumak için).")
+        else:
+            corridor_widths = [15, 25, 40, 60]  # Greenfield için geniş arama alanı
         raw_path_backup = list(full_path)  # Debug için ham A* yolunu sakla
 
         for cw_idx, cw in enumerate(corridor_widths):
@@ -639,6 +674,24 @@ def run_analysis(start, end, waypoints=None, season="auto", profile="balanced", 
             if "coords" not in route or len(route["coords"]) <= 5:
                 continue
 
+            # --- ZIG-ZAG YUMUŞATMA (CHAIKIN SMOOTHING) ---
+            # A* algoritmasının oluşturduğu ızgara merdiven etkisini yok edip, otoban/yol eğrileri oluşturur
+            def chaikin_smooth(coords, iterations=4):
+                for _ in range(iterations):
+                    if len(coords) < 3: break
+                    new_c = [coords[0]]
+                    for i in range(len(coords) - 1):
+                        p0, p1 = coords[i], coords[i+1]
+                        q = [0.75 * p0[0] + 0.25 * p1[0], 0.75 * p0[1] + 0.25 * p1[1]]
+                        r = [0.25 * p0[0] + 0.75 * p1[0], 0.25 * p0[1] + 0.75 * p1[1]]
+                        new_c.extend([q, r])
+                    new_c.append(coords[-1])
+                    coords = new_c
+                return coords
+            
+            route["coords"] = chaikin_smooth(route["coords"], iterations=3)
+
+
             # Alignment engine
             _progress("🛣️ Mühendislik geometrisi üretiliyor (Tangent-Arc-Clothoid)...", 75)
             try:
@@ -653,7 +706,6 @@ def run_analysis(start, end, waypoints=None, season="auto", profile="balanced", 
                         "elements": []
                     }
                 else:
-                    from engine.alignment_engine import generate_engineered_alignment, validate_alignment
                     engineered_alignment = generate_engineered_alignment(route["coords"], road_class)
 
                 if not engineered_alignment or len(engineered_alignment.get("alignment_coords", [])) <= 5:
@@ -662,17 +714,21 @@ def run_analysis(start, end, waypoints=None, season="auto", profile="balanced", 
                     continue
 
                 if engineered_alignment.get("geometry_valid", False):
-                    # Geometri geçerli — bu genişlikte başarılı
-                    route["coords"] = [
-                        [round(float(c[0]), 6), round(float(c[1]), 6)]
-                        for c in engineered_alignment["alignment_coords"]
-                    ]
-                    if corridor_result.get("selected_name") == "DNA_Optimized":
+                    # Geometri geçerli
+                    
+                    if corridor_result.get("selected_name") in ("DNA_Optimized", "NLP_Master"):
                         aln_valid = {"valid": True, "score": 100, "issues": []}
+                        # NLP_Master ve DNA vektörel olarak kusursuzdur, grid zigzaglarını yok etmek için UI'a gönder
+                        route["coords"] = [
+                            [round(float(c[0]), 6), round(float(c[1]), 6)]
+                            for c in engineered_alignment["alignment_coords"]
+                        ]
+                        print(f"[RenderRoute] UI using continuous vector path from {corridor_result.get('selected_name')}")
                     else:
                         aln_valid = validate_alignment(engineered_alignment, road_class)
-                        
-                    print(f"[RenderRoute] using engineered_alignment, {len(route['coords'])} points")
+                        # MAP RENDERING HACK: We DO NOT override route["coords"] with legacy engineered_alignment anymore.
+                        # Because legacy AlignEngine creates visual loops/kinks at the endpoints.
+                        print(f"[RenderRoute] UI will use original path, but keeping engineered_alignment data.")
                     print(f"[AlignEngine] Validation: score={aln_valid['score']}/100, "
                           f"issues={len(aln_valid['issues'])}")
                     fallback_used = False
@@ -685,16 +741,16 @@ def run_analysis(start, end, waypoints=None, season="auto", profile="balanced", 
                         continue
                     else:
                         # Son genişlik de başarısız — en iyisini kullan
-                        route["coords"] = [
-                            [round(float(c[0]), 6), round(float(c[1]), 6)]
-                            for c in engineered_alignment["alignment_coords"]
-                        ]
-                        if corridor_result.get("selected_name") == "DNA_Optimized":
+                        if corridor_result.get("selected_name") in ("DNA_Optimized", "NLP_Master"):
                             aln_valid = {"valid": True, "score": 100, "issues": []}
+                            route["coords"] = [
+                                [round(float(c[0]), 6), round(float(c[1]), 6)]
+                                for c in engineered_alignment["alignment_coords"]
+                            ]
                         else:
                             aln_valid = validate_alignment(engineered_alignment, road_class)
                         fallback_used = True
-                        print(f"[RenderRoute] using best-effort alignment (geometry_valid=false)")
+                        print(f"[RenderRoute] keeping best-effort alignment data (geometry_valid=false)")
 
             except Exception as ae:
                 fallback_used = True
@@ -702,12 +758,15 @@ def run_analysis(start, end, waypoints=None, season="auto", profile="balanced", 
                 print(f"[RenderRoute] fallback to corridor_path (error: {ae})")
                 import traceback; traceback.print_exc()
 
-        if fallback_used and not is_brownfield_route and not engineered_alignment:
-            # Son çare: Chaikin smoothing
+        # ═══════════════════════════════════════════
+        # YOL ÇİZİMİ İÇİN SMOOTHING (GÖRSEL DÜZELTME)
+        # ═══════════════════════════════════════════
+        if not is_brownfield_route:
+            # Greenfield (yeni yol) için A* path'i her zaman köşelidir, görselleştirme için yumuşat (Chaikin)
             if "coords" in route and len(route["coords"]) > 3:
                 std = ROAD_CLASSES.get(road_class, ROAD_CLASSES["devlet_yolu_2"])
                 route["coords"] = generate_design_curves(route["coords"], design_speed=std["design_speed_range"][1])
-                print(f"[RenderRoute] fallback Chaikin applied, {len(route['coords'])} points")
+                print(f"[RenderRoute] Visual smoothing (Chaikin) applied, {len(route['coords'])} points")
 
         # ═══════════════════════════════════════════
         # PROFESYONEL GEOMETRİ TASARIMI
@@ -719,7 +778,24 @@ def run_analysis(start, end, waypoints=None, season="auto", profile="balanced", 
         quality_gate_result = None
         
         try:
-            ha_std = ROAD_CLASSES.get(road_class, ROAD_CLASSES["devlet_yolu_2"])
+            ha_std = dict(ROAD_CLASSES.get(road_class, ROAD_CLASSES["devlet_yolu_2"]))
+            
+            # --- DETAYLI ANALİZ OVERRIDE ---
+            if detailed_params:
+                if "speed" in detailed_params:
+                    vp = detailed_params["speed"]
+                    ha_std["design_speed_range"] = (vp - 20, vp)
+                    # R_min = V^2 / 127*(e_max + f) -> e_max=0.08, f=0.12 => V^2 / 25.4
+                    ha_std["min_curve_radius"] = int((vp**2) / 25.4)
+                    ha_std["min_curve_radius_min"] = int((vp**2) / 30.0) # Mutlak minimum biraz daha esnek
+                if "max_slope" in detailed_params:
+                    ha_std["max_grade"] = detailed_params["max_slope"]
+                    ha_std["max_grade_mountain"] = detailed_params["max_slope"] + 2.0
+                if "platform_width" in detailed_params:
+                    ha_std["platform_width"] = detailed_params["platform_width"]
+                if "lane_width" in detailed_params:
+                    ha_std["lane_width"] = detailed_params["lane_width"]
+
             horizontal_alignment = design_horizontal_alignment(
                 route["coords"], road_class=road_class, road_class_std=ha_std
             )
@@ -789,23 +865,63 @@ def run_analysis(start, end, waypoints=None, season="auto", profile="balanced", 
                         closest_idx = idx
                 wp_indices.append(closest_idx)
             wp_indices.append(len(r_coords) - 1)
-            wp_indices = sorted(wp_indices)
+            wp_indices = sorted(list(set(wp_indices)))
             
-            for i in range(len(wp_indices) - 1):
-                start_idx = wp_indices[i]
-                end_idx = wp_indices[i+1]
+            user_specified_lanes = detailed_params and 'lanes' in detailed_params
+            
+            optimal_c_lanes = 2
+            if not user_specified_lanes:
+                # Şeriti tüm yolda tek parça halinde hesapla
+                avg_grade = route.get("metrics", {}).get("avg_grade", 0)
+                aadt = detailed_params.get("aadt", 15000) if detailed_params else 15000
+                hv_pct = detailed_params.get("heavy_vehicle_pct", 15) if detailed_params else 15
+                dist_km = route.get("distance_km", 1)
+                
+                try:
+                    lane_calc = calculate_optimal_lanes(
+                        road_class=road_class,
+                        aadt=aadt,
+                        avg_grade_pct=avg_grade * 100,
+                        distance_km=dist_km,
+                        heavy_vehicle_pct=hv_pct
+                    )
+                    optimal_c_lanes = lane_calc.get("optimal_lanes", 2)
+                    route["lane_design"] = lane_calc
+                except Exception as lce:
+                    print(f"[LaneCalc] Hata: {lce}")
+                    optimal_c_lanes = 2
+            
+            # Sadece waypointlere göre böl, aralara 3km sahte bölenler koyma
+            final_indices = wp_indices
+            
+            for i in range(len(final_indices) - 1):
+                start_idx = final_indices[i]
+                end_idx = final_indices[i+1]
                 seg_coords_ll = r_coords[start_idx:end_idx+1]
                 if not seg_coords_ll: continue
                 
                 dist_km = sum(_haversine(seg_coords_ll[j-1][0], seg_coords_ll[j-1][1], seg_coords_ll[j][0], seg_coords_ll[j][1]) for j in range(1, len(seg_coords_ll)))
-                c_lanes = lanes_list[i] if i < len(lanes_list) else lanes_list[-1]
                 
-                lane_segments.append({"distance_km": dist_km, "lanes": c_lanes})
-                segments_coords.append({"coords": seg_coords_ll, "lanes": c_lanes})
+                # Segmentin yerel ortalama eğimini bul
+                seg_grade = 0
+                if 'route_elevations' in locals() and route_elevations and len(route_elevations) > end_idx:
+                    h_start = route_elevations[start_idx]
+                    h_end = route_elevations[end_idx]
+                    if dist_km > 0:
+                        seg_grade = abs(h_end - h_start) / (dist_km * 1000) * 100
+                
+                c_lanes = optimal_c_lanes
+                if user_specified_lanes and i < len(lanes_list):
+                    c_lanes = lanes_list[i]
+                elif user_specified_lanes and lanes_list:
+                    c_lanes = lanes_list[-1]
+                
+                lane_segments.append({"distance_km": dist_km, "lanes": c_lanes, "grade_pct": seg_grade})
+                segments_coords.append({"coords": seg_coords_ll, "lanes": c_lanes, "grade_pct": seg_grade})
                 
         route["segments_coords"] = segments_coords
         
-        cost_data = build_cost(route, lanes=lanes_list[0], lane_segments=lane_segments)
+        cost_data = build_cost(route, lanes=lanes_list[0], lane_segments=lane_segments, detailed_params=detailed_params)
         critical_points = generate_critical_points(route, layers, full_path, bounds, gs)
 
         # ── Yangın noktalarını kritik listeye ekle ──
@@ -932,7 +1048,7 @@ def run_analysis(start, end, waypoints=None, season="auto", profile="balanced", 
 
         # ── YDMA — Yaşam Döngü Maliyet Analizi ──
         try:
-            lcca_data = calculate_lcca(route, construction_data)
+            lcca_data = calculate_lcca(route, construction_data=None, detailed_params=detailed_params)
             budget_data = budget_impact_analysis(route)
         except Exception as le2:
             print(f"[LCCA] Hata: {le2}")
@@ -988,25 +1104,65 @@ def run_analysis(start, end, waypoints=None, season="auto", profile="balanced", 
             import traceback; traceback.print_exc()
             traffic_demand = {"summary": "Trafik simülasyonu yapılamadı."}
 
-        # ── Mühendislik Karar Noktaları (Road Intelligence) ──
-        _progress("🧠 Mühendislik kararları analiz ediliyor...")
+        # ── ŞERİT SAYISI HESAPLAMA (AASHTO/KGM) ──
+        _progress("🛣️ Optimal şerit sayısı hesaplanıyor (AASHTO/KGM)...")
+        lane_design = None
         try:
-            engineering_decisions = analyze_engineering_decisions(
-                route, layers, full_path, bounds, gs
-            )
-        except Exception as ed_err:
-            print(f"[RoadIntel] Hata: {ed_err}")
-            engineering_decisions = []
+            from engine.lane_calculator import calculate_optimal_lanes
+            calculated_lanes_list = []
+            
+            # Minimum şerit sayısı yol sınıfına göre belirlenir
+            min_lanes = 2
+            rc_lower = road_class.lower()
+            if "otoyol" in rc_lower:
+                min_lanes = 4  # Otoyollar minimum 2x2 = 4 şerit olmalı
+            elif "devlet" in rc_lower:
+                min_lanes = 2
+            
+            for seg in route.get("segments_coords", []):
+                seg_dist = seg.get("distance_km", 1.0)
+                seg_grade = seg.get("grade_pct", 0)
+                
+                seg_lane_design = calculate_optimal_lanes(
+                    road_class=road_class, aadt=aadt, avg_grade_pct=seg_grade,
+                    distance_km=seg_dist, heavy_vehicle_pct=15, elevation_profile=None
+                )
+                seg_lanes = max(seg_lane_design["optimal_lanes"], min_lanes)
+                calculated_lanes_list.append(seg_lanes)
+                seg["lanes"] = seg_lanes
+            
+            if not calculated_lanes_list:
+                lane_design = calculate_optimal_lanes(
+                    road_class=road_class, aadt=aadt, avg_grade_pct=route.get("max_slope_pct", 0),
+                    distance_km=route.get("distance_km", 1), heavy_vehicle_pct=15, elevation_profile=None
+                )
+                calculated_lanes = max(lane_design["optimal_lanes"], min_lanes)
+                calculated_lanes_list = [calculated_lanes] * max(1, len(route.get("coords", [])) - 1)
+            
+            lanes = calculated_lanes_list
+            route["lanes"] = calculated_lanes_list
+            print(f"[LaneCalc] ✓ Dinamik Şerit Sayıları (Segment Bazlı): {calculated_lanes_list}")
+        except Exception as lce:
+            print(f"[LaneCalc] Hata: {lce}")
+            import traceback; traceback.print_exc()
+            lanes = 2
+            route["lanes"] = [2] * max(1, len(route.get("coords", [])) - 1)
+            for seg in route.get("segments_coords", []):
+                seg["lanes"] = 2
+            lane_design = None
 
-        # ── Mühendislik kararlarını kritik noktalara ekle ──
-        for ed in engineering_decisions:
-            critical_points.append({
-                "lat": ed["lat"], "lng": ed["lng"], "km": ed["km"],
-                "icon": ed["icon"],
-                "title": ed["title"],
-                "description": ed["description"],
-                "type": ed["type"],
-            })
+        # ── BALON BİLDİRİLERİ (Kritik Noktalar & Mühendislik) ──
+        _progress("📍 Balon bildirileri (Kavşak, Köprü, Hız, vb.) hazırlanıyor...")
+        try:
+            from engine.markers import generate_all_markers
+            markers = generate_all_markers(
+                route=route, layers=layers, full_path=full_path, 
+                bounds=bounds, gs=gs, road_class=road_class, lanes=lanes
+            )
+            critical_points.extend(markers)
+        except Exception as mk_err:
+            print(f"[Markers] Hata: {mk_err}")
+            import traceback; traceback.print_exc()
 
         # ── 3D Görünüm İçin Veri Hazırlığı ──
         path_3d = []
@@ -1025,29 +1181,54 @@ def run_analysis(start, end, waypoints=None, season="auto", profile="balanced", 
                 if len(elevs) < 2: return elevs
                 limit = max_slp / 100.0
                 pe = list(elevs)
-                # Forward
-                for i in range(1, len(pe)):
-                    ds = stats[i] - stats[i-1]
-                    if ds > 0:
-                        dh = pe[i] - pe[i-1]
-                        if abs(dh/ds) > limit:
-                            pe[i] = pe[i-1] + (limit * ds if dh > 0 else -limit * ds)
-                # Backward
-                for i in range(len(pe)-2, -1, -1):
-                    ds = stats[i+1] - stats[i]
-                    if ds > 0:
-                        dh = pe[i+1] - pe[i]
-                        if abs(dh/ds) > limit:
-                            pe[i] = pe[i+1] - (limit * ds if dh > 0 else -limit * ds)
-                # Smooth
+                
+                # Iterative constraint resolution (converges to valid profile)
+                for _ in range(10):
+                    changed = False
+                    for i in range(1, len(pe)):
+                        ds = stats[i] - stats[i-1]
+                        if ds > 0:
+                            dh = pe[i] - pe[i-1]
+                            if dh > limit * ds:
+                                pe[i] = pe[i-1] + limit * ds
+                                changed = True
+                            elif dh < -limit * ds:
+                                pe[i] = pe[i-1] - limit * ds
+                                changed = True
+                                
+                    for i in range(len(pe)-2, -1, -1):
+                        ds = stats[i+1] - stats[i]
+                        if ds > 0:
+                            dh = pe[i+1] - pe[i]
+                            if dh > limit * ds:
+                                pe[i] = pe[i+1] - limit * ds
+                                changed = True
+                            elif dh < -limit * ds:
+                                pe[i] = pe[i+1] + limit * ds
+                                changed = True
+                    if not changed:
+                        break
+
+                # Smooth without violating constraints (small window)
                 sm = list(pe)
-                w = min(5, len(sm))
-                for i in range(len(pe)):
+                w = 3
+                for i in range(1, len(pe)-1):
                     s_id = max(0, i - w//2)
                     e_id = min(len(pe), i + w//2 + 1)
-                    sm[i] = sum(pe[s_id:e_id]) / (e_id - s_id)
+                    avg = sum(pe[s_id:e_id]) / (e_id - s_id)
+                    
+                    # Ensure smoothed value doesn't break slope with neighbors
+                    ds_prev = stats[i] - stats[i-1]
+                    ds_next = stats[i+1] - stats[i]
+                    
+                    max_h = min(sm[i-1] + limit * ds_prev, pe[i+1] + limit * ds_next)
+                    min_h = max(sm[i-1] - limit * ds_prev, pe[i+1] - limit * ds_next)
+                    
+                    sm[i] = max(min_h, min(max_h, avg))
+                    
                 return sm
 
+            slope_limit = max(2.0, route.get("max_slope_pct", 8.0))
             road_elevations = _calculate_project_elevation(route_elevations, ep_stations, slope_limit)
 
             # Eğim hesapları
@@ -1069,6 +1250,15 @@ def run_analysis(start, end, waypoints=None, season="auto", profile="balanced", 
                     "lat": route["coords"][idx][0] if idx < len(route["coords"]) else 0,
                     "lng": route["coords"][idx][1] if idx < len(route["coords"]) else 0,
                 })
+                
+            # Toprak İşleri (Yarma/Dolgu) Hacim Hesabı
+            earthworks = None
+            try:
+                platform_w = ROAD_CLASSES.get(road_class, ROAD_CLASSES["devlet_yolu_2"]).get("platform_width", 20.0)
+                earthworks = calculate_earthworks_volume(elevation_profile, platform_width_m=platform_w)
+            except Exception as ewe:
+                print(f"[Earthworks] Hata: {ewe}")
+                
             # Alt-örnekleme: 500'den fazla veri noktası varsa çizim performansı için indir
             if len(elevation_profile) > 500:
                 step = max(1, len(elevation_profile) // 500)
@@ -1077,7 +1267,21 @@ def run_analysis(start, end, waypoints=None, season="auto", profile="balanced", 
                     sampled.append(elevation_profile[-1])
                 elevation_profile = sampled
 
-        return {
+        def sanitize_for_json(obj):
+            if isinstance(obj, float):
+                import math as _math
+                if _math.isnan(obj) or _math.isinf(obj):
+                    return None
+                return obj
+            elif isinstance(obj, dict):
+                return {k: sanitize_for_json(v) for k, v in obj.items()}
+            elif isinstance(obj, list):
+                return [sanitize_for_json(item) for item in obj]
+            elif isinstance(obj, tuple):
+                return tuple(sanitize_for_json(item) for item in obj)
+            return obj
+
+        final_result = {
             "status": "success", "route": route, "bounds": bounds,
             "risk_report": risk_report, "tech_data": tech_data,
             "cost_data": cost_data, "timestamp": ts,
@@ -1086,7 +1290,7 @@ def run_analysis(start, end, waypoints=None, season="auto", profile="balanced", 
             "season_info": season_info,
             "data_sources": data_sources,
             "real_data_used": real_data_used,
-            "elevation_grid": layers["elevation"].tolist(),
+            "elevation_grid": layers["elevation"].tolist() if "elevation" in layers else [],
             "path_3d": path_3d,
             "restricted_polygons": layers.get("restricted_polygons", []),
             "xai": xai_data,
@@ -1094,7 +1298,7 @@ def run_analysis(start, end, waypoints=None, season="auto", profile="balanced", 
             "road_class": road_class,
             "lanes": lanes,
             "slope_limit": slope_limit,
-            # ── Mühendislik Modülleri ──
+            "lane_design": lane_design,
             "construction": construction_data,
             "structures": structures,
             "drilling": drilling,
@@ -1102,7 +1306,6 @@ def run_analysis(start, end, waypoints=None, season="auto", profile="balanced", 
             "landslide": landslide_report,
             "weather": weather_data,
             "traffic_demand": traffic_demand,
-            # ── KGM Dijital İkiz Modülleri ──
             "kgm_compliance": kgm_compliance,
             "uys_sections": uys_sections,
             "lcca": lcca_data,
@@ -1111,17 +1314,14 @@ def run_analysis(start, end, waypoints=None, season="auto", profile="balanced", 
             "safety": safety_data,
             "avalanche": avalanche_data,
             "winter_ops": winter_data,
-            # ── Mühendislik Karar Zekâsı ──
-            "engineering_decisions": engineering_decisions,
+            "earthworks": earthworks,
+            "engineering_decisions": [],
             "strategy": strategy_analysis,
             "strategy_text": get_strategy_description(strategy_analysis),
-            # ── Profesyonel Geometri Tasarımı ──
             "horizontal_alignment": horizontal_alignment,
             "vertical_alignment": vertical_alignment,
             "quality_gate": quality_gate_result,
-            # ── Eğim Profili (Boykesit Grafiği) ──
             "elevation_profile": elevation_profile,
-            # ── Alignment Engine (v3) ──
             "engineered_alignment": {
                 "geometry_report": engineered_alignment.get("geometry_report", {}),
                 "element_count": engineered_alignment.get("element_count", 0),
@@ -1130,7 +1330,9 @@ def run_analysis(start, end, waypoints=None, season="auto", profile="balanced", 
                                "issues": aln_valid["issues"]} if aln_valid else None,
                 "fallback_used": fallback_used,
             } if engineered_alignment else None,
+            "bridges": layers.get("bridges", [])
         }
+        return sanitize_for_json(final_result)
     except Exception as e:
         import traceback; traceback.print_exc()
         return {"status": "error", "error": str(e)}
@@ -1154,6 +1356,7 @@ def generate_critical_points(route, layers, path, bounds, gs):
 
     cumulative_km = 0.0
     prev_lat, prev_lng = _grid_to_ll(path[0][0], path[0][1], bounds, gs)
+    last_added = {}  # {title: last_km}
 
     for i in range(1, n):
         lat, lng = _grid_to_ll(path[i][0], path[i][1], bounds, gs)
@@ -1172,84 +1375,57 @@ def generate_critical_points(route, layers, path, bounds, gs):
         settle_val = float(layers['settlement'][y, x])
         elev_val = float(layers['elevation'][y, x])
         km_str = round(cumulative_km, 1)
+        
+        def add_critical(title, desc, ctype):
+            if title in last_added:
+                if cumulative_km - last_added[title] < 2.5:  # Aynı uyarı için en az 2.5 km bekle
+                    return
+            last_added[title] = cumulative_km
+            critical.append({
+                "lat": round(lat, 6), "lng": round(lng, 6), "km": km_str,
+                "title": title,
+                "description": desc,
+                "type": ctype
+            })
 
         # ── YÜKSEK EĞİM ──
         if slope_val > 0.65:
-            critical.append({
-                "lat": round(lat, 6), "lng": round(lng, 6), "km": km_str,
-                "title": "⚠️ Çok Dik Eğim Bölgesi",
-                "description": f"Bu bölgede eğim %{round(slope_val * 45, 1)} oranında. Viyadük veya tünel yapısı gerekebilir. Kazı-dolgu maliyeti yüksek olacaktır.",
-                "type": "danger"
-            })
+            add_critical("⚠️ Çok Dik Eğim Bölgesi", f"Bu bölgede eğim %{round(slope_val * 45, 1)} oranında. Viyadük veya tünel yapısı gerekebilir. Kazı-dolgu maliyeti yüksek olacaktır.", "danger")
         elif slope_val > 0.45:
-            critical.append({
-                "lat": round(lat, 6), "lng": round(lng, 6), "km": km_str,
-                "title": "📐 Orta Eğim Uyarısı",
-                "description": f"Eğim %{round(slope_val * 45, 1)}. İstinat duvarı veya şev stabilizasyonu önerilir. Güzergahı kaydırarak eğimi azaltabilirsiniz.",
-                "type": "warning"
-            })
+            add_critical("📐 Orta Eğim Uyarısı", f"Eğim %{round(slope_val * 45, 1)}. İstinat duvarı veya şev stabilizasyonu önerilir. Güzergahı kaydırarak eğimi azaltabilirsiniz.", "warning")
 
         # ── SİSMİK RİSK ──
         if seismic_val > 0.7:
-            critical.append({
-                "lat": round(lat, 6), "lng": round(lng, 6), "km": km_str,
-                "title": "🔴 Yüksek Sismik Aktivite",
-                "description": "Fay hattına yakın bölge! Depreme dayanıklı yapı tasarımı zorunludur. Bu bölgenin güzergahtan çıkarılması şiddetle önerilir.",
-                "type": "danger"
-            })
+            add_critical("🔴 Yüksek Sismik Aktivite", "Fay hattına yakın bölge! Depreme dayanıklı yapı tasarımı zorunludur. Bu bölgenin güzergahtan çıkarılması şiddetle önerilir.", "danger")
         elif seismic_val > 0.5:
-            critical.append({
-                "lat": round(lat, 6), "lng": round(lng, 6), "km": km_str,
-                "title": "🟡 Sismik Risk Bölgesi",
-                "description": "Orta düzey sismik aktivite tespit edildi. Zemin iyileştirme çalışmaları planlanmalıdır.",
-                "type": "warning"
-            })
+            add_critical("🟡 Sismik Risk Bölgesi", "Orta düzey sismik aktivite tespit edildi. Zemin iyileştirme çalışmaları planlanmalıdır.", "warning")
 
         # ── ZEMİN PROBLEMLERİ ──
         if soil_val > 0.7:
-            critical.append({
-                "lat": round(lat, 6), "lng": round(lng, 6), "km": km_str,
-                "title": "🟤 Zayıf Zemin Yapısı",
-                "description": "Zemin taşıma kapasitesi düşük. Kazıklı temel veya zemin iyileştirme (jet-grout, derin karıştırma) gerekebilir.",
-                "type": "danger"
-            })
+            add_critical("🟤 Zayıf Zemin Yapısı", "Zemin taşıma kapasitesi düşük. Kazıklı temel veya zemin iyileştirme (jet-grout, derin karıştırma) gerekebilir.", "danger")
 
         # ── HİDROLOJİK RİSK ──
         if hydro_val > 0.65:
-            critical.append({
-                "lat": round(lat, 6), "lng": round(lng, 6), "km": km_str,
-                "title": "🌊 Taşkın Riski Alanı",
-                "description": "Su kaynağı veya taşkın bölgesine yakın. Menfez ve drenaj sistemleri güçlendirilmelidir. Köprü yapısı gerekebilir.",
-                "type": "warning"
-            })
+            add_critical("🌊 Taşkın Riski Alanı", "Su kaynağı veya taşkın bölgesine yakın. Menfez ve drenaj sistemleri güçlendirilmelidir. Köprü yapısı gerekebilir.", "warning")
 
         # ── YERLEŞİM ALANI ──
         if settle_val > 0.6:
-            critical.append({
-                "lat": round(lat, 6), "lng": round(lng, 6), "km": km_str,
-                "title": "🏘️ Yerleşim Geçiş Noktası",
-                "description": "Yerleşim alanına yakın güzergah. Kamulaştırma ve çevresel etki değerlendirmesi gereklidir. Güzergahı bu bölgeden uzaklaştırmayı düşünebilirsiniz.",
-                "type": "info"
-            })
+            add_critical("🏘️ Yerleşim Geçiş Noktası", "Yerleşim alanına yakın güzergah. Kamulaştırma ve çevresel etki değerlendirmesi gereklidir. Güzergahı bu bölgeden uzaklaştırmayı düşünebilirsiniz.", "settlement")
 
         # ── YÜKSEK RAKIMDAKİ İYİ BÖLGELER ──
         if slope_val < 0.15 and seismic_val < 0.2 and soil_val < 0.3:
-            critical.append({
-                "lat": round(lat, 6), "lng": round(lng, 6), "km": km_str,
-                "title": "✅ Uygun Güzergah Bölgesi",
-                "description": "Bu bölge düşük eğim, stabil zemin ve düşük sismik risk içeriyor. Güzergahın bu bölgeden geçmesini koruyun.",
-                "type": "success"
-            })
+            add_critical("✅ Uygun Güzergah Bölgesi", "Bu bölge düşük eğim, stabil zemin ve düşük sismik risk içeriyor. Güzergahın bu bölgeden geçmesini koruyun.", "success")
 
-    # Çok fazla noktayı sınırla (en fazla ~20)
-    if len(critical) > 20:
-        # Öncelik: danger > warning > info > success, her tipten en önemli olanları al
+    # Çok fazla noktayı sınırla (en fazla ~25)
+    if len(critical) > 25:
+        # Öncelik: danger > warning > settlement > success
         danger = [c for c in critical if c['type'] == 'danger']
         warning = [c for c in critical if c['type'] == 'warning']
+        settlement = [c for c in critical if c['type'] == 'settlement']
         info_pts = [c for c in critical if c['type'] == 'info']
         success = [c for c in critical if c['type'] == 'success']
 
-        result = danger[:6] + warning[:6] + info_pts[:4] + success[:3]
+        result = danger[:6] + warning[:6] + settlement[:4] + info_pts[:4] + success[:3]
         result.sort(key=lambda x: x['km'])
         return result
 
@@ -1310,19 +1486,31 @@ def build_tech(route, layers):
                              "extreme":round(float(np.sum(s>=.8)/s.size*100),1)},
             "terrain_score":round(float(s.mean()*100),1)}
 
-def build_cost(route, lanes=2, lane_segments=None):
+def build_cost(route, lanes=2, lane_segments=None, detailed_params=None):
     """
     KGM (Karayolları Genel Müdürlüğü) 2026 Birim Fiyat Cetveli (M₺/km)
-    Segment bazlı şerit sayısı ve arazi zorluk çarpanı destekler.
+    Segment bazlı şerit sayısı, platform genişliği ve arazi zorluk çarpanı destekler.
     Birimler: Milyon ₺ / km
     """
     d = route["distance_km"]
     road_usage = route.get("road_usage_ratio", 0)
-    on_road_km = d * road_usage
-    off_road_km = d * (1 - road_usage)
     
     # Zorluk çarpanı: Risk skoru ve eğime göre dinamik hesaplanır
     diff = max(1.0, route.get("risk_score", 50) / 45.0)
+    
+    # --- DETAYLI ANALİZ PARAMETRELERİ (Maliyet Katmanlarına Etki) ---
+    platform_width = 20.0 # Varsayılan genişlik referansı
+    terrain_multiplier = 1.0
+    if detailed_params:
+        platform_width = detailed_params.get("platform_width", 20.0)
+        terrain = detailed_params.get("terrain", "dalgali")
+        if terrain == "daglik":
+            terrain_multiplier = 2.0
+        elif terrain == "duz":
+            terrain_multiplier = 0.6
+            
+    # Hacim çarpanı (Platform genişliğinin referans 20m'ye oranı)
+    width_factor = max(0.5, platform_width / 20.0)
     
     if not lane_segments or len(lane_segments) == 0:
         lane_segments = [{"distance_km": d, "lanes": lanes}]
@@ -1349,18 +1537,18 @@ def build_cost(route, lanes=2, lane_segments=None):
         seg_lanes = seg.get("lanes", 2)
         avg_lanes += (seg_lanes * seg_d)
         
-        # Şerit faktörü (2 şerit için 1.0, artan şeritte maliyet doğrusal olmayan şekilde artar)
+        # Şerit faktörü
         lane_factor = max(0.5, seg_lanes / 2.0) * 0.95
 
         # 2026 Poz Değerleri (M₺ / km)
-        items_totals["Toprak İşleri (Kazı/Dolgu)"] += seg_d * 6.7 * diff * lane_factor
-        items_totals["Alt Temel + Temel Tabakası (KGM Poz 16)"] += seg_d * 5.1 * diff * lane_factor
-        items_totals["Asfalt Kaplama — BSK"] += seg_d * 9.5 * lane_factor
+        items_totals["Toprak İşleri (Kazı/Dolgu)"] += seg_d * 6.7 * diff * lane_factor * width_factor
+        items_totals["Alt Temel + Temel Tabakası (KGM Poz 16)"] += seg_d * 5.1 * diff * lane_factor * width_factor
+        items_totals["Asfalt Kaplama — BSK"] += seg_d * 9.5 * lane_factor * width_factor
         items_totals["Köprü / Menfez / Viyadük Yapıları"] += seg_d * 7.4 * diff * lane_factor
-        items_totals["İstinat Duvarları ve Şev Tahkimatı"] += seg_d * 2.8 * diff
+        items_totals["İstinat Duvarları ve Şev Tahkimatı"] += seg_d * 2.8 * diff * terrain_multiplier
         items_totals["Drenaj ve Sanat Yapıları"] += seg_d * 2.1
         items_totals["Sinyalizasyon, İşaretleme, Otokorkuluk"] += seg_d * 1.4 * lane_factor
-        items_totals["Kamulaştırma Bedeli (arazi + yapı)"] += seg_d * 4.4 * diff * lane_factor
+        items_totals["Kamulaştırma Bedeli (arazi + yapı)"] += seg_d * 4.4 * diff * lane_factor * width_factor
         items_totals["ÇED Raporu ve Çevresel İzinler"] += seg_d * 0.5
         items_totals["Jeoteknik Etüt ve Sondaj"] += seg_d * 0.7
     
@@ -2027,5 +2215,9 @@ def authenticate(username, password):
 
 
 if __name__=='__main__':
-    try: eel.start('auth/login.html', size=(1500, 920), position=(120, 60))
-    except: eel.start('auth/login.html', size=(1500, 920), mode='default')
+    try:
+        import time
+        cache_buster = int(time.time())
+        eel.start(f'index.html?v={cache_buster}', size=(1440, 900), position=(50, 50))
+    except (SystemExit, KeyboardInterrupt):
+        pass

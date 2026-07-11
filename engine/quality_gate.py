@@ -142,8 +142,8 @@ def run_quality_gate(route, horizontal_alignment, vertical_alignment, road_class
     if horizontal_alignment and vertical_alignment:
         hc_list = []
         for c in horizontal_alignment.get("curves", []):
-            if "station_km" in c:
-                st = c["station_km"] * 1000
+            if "station_m" in c:
+                st = float(c["station_m"])
                 hc_list.append({"start_m": st - 50, "end_m": st + 50, "L": 100, "R": c.get("radius", 250)})
         
         vc_list = []

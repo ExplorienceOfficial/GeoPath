@@ -79,8 +79,8 @@ body {
 }
 
 .imm-icon {
-    width: 80px;
-    height: 80px;
+    width: 152px;
+    height: 152px;
     object-fit: contain;
     filter: drop-shadow(0 0 30px rgba(14, 165, 233, 0.3));
     animation: iconFloat 6s ease-in-out infinite;

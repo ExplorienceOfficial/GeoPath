@@ -72,7 +72,7 @@
                 // Success animation → redirect
                 document.querySelector('.login-card').classList.add('success');
                 setTimeout(() => {
-                    window.location.href = '/index.html';
+                    window.location.href = '/index.html?v=' + Date.now();
                 }, 600);
 
             } else {

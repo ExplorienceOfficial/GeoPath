@@ -47,7 +47,7 @@ AASHTO_USER_COSTS = {
 }
 
 
-def calculate_lcca(route, construction_data=None, analysis_period_years=20, discount_rate=None):
+def calculate_lcca(route, construction_data=None, analysis_period_years=20, discount_rate=None, detailed_params=None):
     """
     Yaşam Döngü Maliyet Analizi (YDMA).
     
@@ -57,6 +57,7 @@ def calculate_lcca(route, construction_data=None, analysis_period_years=20, disc
     construction_data : dict — İnşaat modülü verileri (opsiyonel)
     analysis_period_years : int — Analiz periyodu (varsayılan 20)
     discount_rate : float — Reel iskonto oranı (varsayılan %8)
+    detailed_params : dict — UI'dan gelen detaylı analiz parametreleri
     
     Returns
     -------
@@ -97,7 +98,12 @@ def calculate_lcca(route, construction_data=None, analysis_period_years=20, disc
         target_class = "tertiary"   # Dik dağ geçidi (Ağır amortisman ve çok yüksek zaman kaybı)
         
     voc = AASHTO_USER_COSTS[target_class]
-    avg_aadt = 5000  # Ortalama günlük trafik (varsayılan)
+    
+    # KGM AADT (Yıllık Ortalama Günlük Trafik) Entegrasyonu
+    avg_aadt = 5000
+    if detailed_params and "aadt" in detailed_params:
+        avg_aadt = detailed_params["aadt"]
+
     annual_vkm = avg_aadt * 365 * distance_km  # Yıllık toplam araç-km
     
     tig_per_year = {
@@ -307,6 +313,19 @@ def calculate_cell_lcca(grade, is_on_road, is_diagonal, risk_score,
         opex_npv *= 1.0
     
     # ══ CAPEX: KGM 2026 Birim Fiyat Cetveli ══
+    
+    # ── YERLEŞİM MALİYETİ (Her iki dal için ortak hesaplama) ──
+    # Mantık: Yerleşimden geçmek pahalı olmalı ama dağdan/tünelden geçmekten UCUZ.
+    # Böylece algoritma yerleşimin KENARINDAN/ÇEVRESİNDEN dolaşmayı tercih eder
+    # ama asla dağın tepesine çıkmaz.
+    # Kademeli: düşük yoğunluk (köy kenarı) = hafif, yüksek yoğunluk (şehir merkezi) = ağır
+    settlement_capex = 0.0
+    if settlement_score > 0.05:
+        # Tünel = 180 M₺/km, Köprü = 400 M₺/km
+        # Yerleşim maliyeti: 80-150 M₺/km arası (tünelden düşük, düzlükten çok yüksek)
+        # settlement_score: 0.05-1.0 → maliyet: ~4 M₺/km - ~150 M₺/km
+        settlement_capex = settlement_score * 150.0 * cell_km
+    
     if is_on_road and strategy_mode != "greenfield":
         # ── MEVCUT KORİDOR (Rehabilitasyon) ──
         # KGM Poz 04.xxx: Üstyapı yenileme birim fiyatı
@@ -316,11 +335,20 @@ def calculate_cell_lcca(grade, is_on_road, is_diagonal, risk_score,
         # KGM Bakım Dairesi standart bakım maliyetleri
         annual_maint = (0.42 + 0.13) * cell_km  # Rutin + Periyodik
         capex_npv += annual_maint * pv_factor_20y
+        
+        # Mevcut yol yerleşim içinden geçiyorsa da ceza uygula
+        capex_npv += settlement_capex
+        
+        # KULLANICI TALEBİ: "Herhangi bir bina yıkmayacak!" 
+        # Mevcut toprak/köy yolunu 4 şeritli otoyola çevirirken de binalar yıkılır.
+        # Bu yüzden kamulaştırma/yıkım cezasını (risk_score) mevcut yolda da mutlak suretle uygula.
+        expropriation_capex = risk_score * 150.0 * cell_km
+        capex_npv += expropriation_capex
     else:
         # ── YENİ GÜZERGAH İNŞAATI ──
         # KGM Poz 04.xxx: Çift şeritli yol baz birim fiyat
-        base_capex = 120.0 * cell_km  # İnce ayar: Aşırı uçuk ceza yerine mantıklı bir "yeni yol külfeti" eklendi.
-        
+        base_capex = 120.0 * cell_km
+
         # KGM Poz 15.xxx: Eğime bağlı yarma/dolgu ek maliyeti
         grade_capex = 0.0
         if abs(grade) > grade_limit:
@@ -335,34 +363,18 @@ def calculate_cell_lcca(grade, is_on_road, is_diagonal, risk_score,
         # KGM Poz 21.xxx: Su geçişi → Köprü/Viyadük / Deniz Geçişi Engeli
         hydro_capex = 0.0
         if hydro_score > 0.8:
-            # Deniz, göl veya devasa su kütlesi geçişi — imkansız/aşırı maliyetli
-            hydro_capex = 50000.0 * cell_km  # 50 Milyar TL/km (Geçişi tamamen bloke etmek için)
+            hydro_capex = 50000.0 * cell_km
             grade_capex = 0.0
         elif hydro_score > 0.0:
-            # Herhangi bir dere/nehir geçişi → Kesinlikle Köprü/Viyadük yapılacak (Kullanıcı talebi %100 köprü)
             hydro_capex = 400.0 * cell_km * max(hydro_score, 0.2)
-            # Köprü yapıldığı için zemin dolgusu veya hafriyat (grade_capex) İPTAL!
             grade_capex = 0.0
             
-        # GERÇEKÇİ KAMULAŞTIRMA VE ÇEVRESEL BEDEL (Expropriation CAPEX)
-        # Şehir içinden veya ormandan geçerken risk_score yükselir.
-        # Bu durumda gerçekçi bir piyasa/kamulaştırma bedeli ekliyoruz (~150 M₺/km maksimum)
-        # Blokaj yok; eğer LCCA'ya göre (uzun yol OPEX'i) burayı yıkmak daha karlıysa yıkar.
+        # GERÇEKÇİ KAMULAŞTIRMA VE ÇEVRESEL BEDEL
         expropriation_capex = risk_score * 150.0 * cell_km
-
-        # YERLEŞİM YERİ (SETTLEMENT) ÖZEL CEZASI
-        # Kullanıcının talebi üzerine yerleşim yerlerinden "olabildiğince kaçınmak" için devasa kentsel dönüşüm/yıkım maliyeti.
-        # Zorunlu olmadıkça (başka alternatif yoksa) tercih edilmemesi için yüksek kamulaştırma bedeli.
-        settlement_capex = 0.0
-        if settlement_score > 0.05:
-            # Şehir içi zorunlu geçiş bedeli (km başına ~50000 M₺ - Yerleşimden kesinlikle kaçınması için)
-            settlement_capex = settlement_score * 50000.0 * cell_km
         
         # ── ÖZEL/KAMU ALANLARI (YASAK BÖLGELER) ──
-        # Cumhurbaşkanlığı, Askeri birlikler, Kampüsler, Hastaneler
         restricted_capex = 0.0
         if restricted_score > 0.5:
-            # 50 Milyar TL ekstra ceza = Geçilemez blokaj
             restricted_capex = 50000.0 * cell_km
             
         capex_npv = base_capex + grade_capex + hydro_capex + expropriation_capex + settlement_capex + restricted_capex

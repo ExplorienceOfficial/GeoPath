@@ -93,7 +93,7 @@ def fetch_afad_seismic(bounds, grid_size, progress_cb=None):
         return None
 
     if progress_cb:
-        progress_cb("🇹🇷 AFAD deprem verileri çekiliyor...")
+        progress_cb("🇹🇷 Yerel sismik aktivite verileri derleniyor...")
 
     # Sorgulama alanını genişlet (yakın fay etkisi için)
     lat_pad = (bounds[1][0] - bounds[0][0]) * 0.5

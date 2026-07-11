@@ -54,7 +54,7 @@ def fetch_active_fires(bounds, api_key=None, days=2, progress_cb=None):
         return []
 
     if progress_cb:
-        progress_cb("🔥 NASA FIRMS yangın verileri kontrol ediliyor...")
+        progress_cb("🔥 Aktif orman yangını riskleri kontrol ediliyor...")
 
     days = max(1, min(10, days))
 

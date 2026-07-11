@@ -91,12 +91,7 @@ def collect_real_layers(bounds, grid_size, season="auto", progress_cb=None):
     except Exception as e:
         print(f"[Collector] Yükseklik hatası: {e}")
         traceback.print_exc()
-        elevation = _synthetic_fallback("elevation", gs, seed) * 2500 + 200
-        gy, gx = np.gradient(elevation)
-        slope = np.sqrt(gy ** 2 + gx ** 2)
-        slope = np.clip(slope / (np.percentile(slope, 98) + 1e-9), 0, 1)
-        data_sources["elevation"] = "Sentetik (fallback)"
-        data_sources["slope"] = "Sentetik (fallback)"
+        raise Exception("Yükseklik verisi (NASA SRTM) alınamadı. API Rate limit aşılmış olabilir.")
 
     # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
     # 2. OSM VERİLERİ (Hidroloji, Yerleşim, Vejetasyon, Arazi, Taşkın)
@@ -129,22 +124,7 @@ def collect_real_layers(bounds, grid_size, season="auto", progress_cb=None):
     except Exception as e:
         print(f"[Collector] OSM hatası: {e}")
         traceback.print_exc()
-        hydrology = _synthetic_fallback("hydrology", gs, seed + 1)
-        settlement = _synthetic_fallback("settlement", gs, seed + 2)
-        vegetation = _synthetic_fallback("vegetation", gs, seed + 3)
-        landcover = _synthetic_fallback("landcover", gs, seed + 6) * 0.3
-        flood_risk = np.zeros((gs, gs))
-        road_network = np.zeros((gs, gs))
-        restricted = np.zeros((gs, gs))
-        restricted_polygons = []
-        existing_bridges = []
-        existing_tunnels = []
-        data_sources["hydrology"] = "Sentetik (fallback)"
-        data_sources["settlement"] = "Sentetik (fallback)"
-        data_sources["vegetation"] = "Sentetik (fallback)"
-        data_sources["landcover"] = "Sentetik (fallback)"
-        data_sources["road_network"] = "Sentetik (fallback)"
-        data_sources["restricted"] = "Sentetik (fallback)"
+        raise Exception("OSM harita verisi alınamadı. API Rate limit aşılmış olabilir.")
 
     # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
     # 3. SİSMİK RİSK (USGS + AFAD)

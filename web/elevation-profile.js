@@ -24,12 +24,14 @@
     let profileData = []; // [{km, elev, grade, lat, lng}]
     let showFill = true;
     let showGrade = false;
-    let epMarker = null; // Leaflet marker on map
+    let earthworksData = null;
+    let epMarker = null; // Backend'den gelen toprak işleri hacim verileri
 
     // ── PUBLIC API ──
-    window.showElevationProfile = function (data) {
+    window.showElevationProfile = function (data, earthworks) {
         if (!data || !data.length || data.length < 2) return;
         profileData = data;
+        earthworksData = earthworks || null;
         panel.classList.remove('hidden');
         renderStats();
         requestAnimationFrame(draw);
@@ -38,6 +40,7 @@
     window.hideElevationProfile = function () {
         panel.classList.add('hidden');
         profileData = [];
+        earthworksData = null;
         if (epMarker && window.map) { window.map.removeLayer(epMarker); epMarker = null; }
     };
 
@@ -65,22 +68,46 @@
         const totalKm = profileData[profileData.length - 1].km;
         const maxGrade = Math.max(...profileData.map(p => Math.abs(p.grade)));
 
-        // Total ascent / descent and Cut/Fill
-        let ascent = 0, descent = 0;
-        let totalCut = 0, totalFill = 0;
+        let earthworksHtml = '';
         
-        for (let i = 1; i < profileData.length; i++) {
-            const d = profileData[i].elev - profileData[i - 1].elev;
-            if (d > 0) ascent += d; else descent += Math.abs(d);
+        if (earthworksData) {
+            // Gerçek m³ cinsinden hesaplanan toprak işleri verisi varsa onu kullan
+            const cut = earthworksData.total_cut_m3.toLocaleString('tr-TR');
+            const geomFill = earthworksData.total_fill_geometric_m3.toLocaleString('tr-TR');
+            const subFill = earthworksData.total_fill_subgrade_m3.toLocaleString('tr-TR');
+            const totalFillReq = earthworksData.total_fill_required_m3.toLocaleString('tr-TR');
+            const sf = earthworksData.shrinkage_factor * 100;
             
-            if (profileData[i].road_elev !== undefined) {
-                // difference in elevation
-                const diff = profileData[i].elev - profileData[i].road_elev;
-                // If terrain (elev) > road (road_elev) -> Cut (Yarma)
-                // If road (road_elev) > terrain (elev) -> Fill (Dolgu)
-                if (diff > 0.5) totalCut += diff;
-                else if (diff < -0.5) totalFill += Math.abs(diff);
+            earthworksHtml = `
+                <span class="ep-stat-badge" style="background:rgba(239,68,68,0.1); color:#ef4444;" title="Toplam Yarma Hacmi (Geometrik)">
+                    <span class="material-icons-round">south_west</span>
+                    Yarma ${cut} m³
+                </span>
+                <span class="ep-stat-badge" style="background:rgba(16,185,129,0.1); color:#10b981;" title="Geometrik Dolgu: ${geomFill} m³ | Altyapı/Platform Dolgusu: ${subFill} m³ | Sıkışma Faktörü: %${sf}">
+                    <span class="material-icons-round">north_east</span>
+                    Gerekli Dolgu ${totalFillReq} m³
+                </span>
+            `;
+        } else {
+            // Eski yüzeysel (sadece çizgi farkı) hesaplama (Geriye dönük uyumluluk)
+            let totalCut = 0, totalFill = 0;
+            for (let i = 1; i < profileData.length; i++) {
+                if (profileData[i].road_elev !== undefined) {
+                    const diff = profileData[i].elev - profileData[i].road_elev;
+                    if (diff > 0.5) totalCut += diff;
+                    else if (diff < -0.5) totalFill += Math.abs(diff);
+                }
             }
+            earthworksHtml = `
+                <span class="ep-stat-badge" style="background:rgba(239,68,68,0.1); color:#ef4444;" title="Tahmini Toplam Yarma (Dikey Fark)">
+                    <span class="material-icons-round">south_west</span>
+                    Yarma ${totalCut.toFixed(0)}m
+                </span>
+                <span class="ep-stat-badge" style="background:rgba(16,185,129,0.1); color:#10b981;" title="Tahmini Toplam Dolgu (Dikey Fark)">
+                    <span class="material-icons-round">north_east</span>
+                    Dolgu ${totalFill.toFixed(0)}m
+                </span>
+            `;
         }
 
         statsEl.innerHTML = `
@@ -96,14 +123,7 @@
                 <span class="material-icons-round">speed</span>
                 Maks %${maxGrade.toFixed(1)}
             </span>
-            <span class="ep-stat-badge" style="background:rgba(239,68,68,0.1); color:#ef4444;" title="Tahmini Toplam Yarma">
-                <span class="material-icons-round">south_west</span>
-                Yarma ${totalCut.toFixed(0)}m
-            </span>
-            <span class="ep-stat-badge" style="background:rgba(16,185,129,0.1); color:#10b981;" title="Tahmini Toplam Dolgu">
-                <span class="material-icons-round">north_east</span>
-                Dolgu ${totalFill.toFixed(0)}m
-            </span>
+            ${earthworksHtml}
         `;
     }
 

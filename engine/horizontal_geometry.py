@@ -141,11 +141,55 @@ def _detect_intersection_points(coords, min_deflection_deg=5.0):
     if len(coords) < 3:
         return []
     
+    def perpendicular_distance(pt, line_start, line_end):
+        # Convert lat/lng to meters for accurate distance
+        # Approximate using equirectangular projection around line_start
+        R = 6371000
+        lat_rad = math.radians(line_start[0])
+        dx_pt = math.radians(pt[1] - line_start[1]) * math.cos(lat_rad) * R
+        dy_pt = math.radians(pt[0] - line_start[0]) * R
+        dx_line = math.radians(line_end[1] - line_start[1]) * math.cos(lat_rad) * R
+        dy_line = math.radians(line_end[0] - line_start[0]) * R
+        
+        line_mag = math.sqrt(dx_line**2 + dy_line**2)
+        if line_mag == 0:
+            return math.sqrt(dx_pt**2 + dy_pt**2)
+        
+        u = (dx_pt * dx_line + dy_pt * dy_line) / (line_mag**2)
+        if u < 0 or u > 1:
+            d1 = math.sqrt(dx_pt**2 + dy_pt**2)
+            dx2 = math.radians(pt[1] - line_end[1]) * math.cos(lat_rad) * R
+            dy2 = math.radians(pt[0] - line_end[0]) * R
+            d2 = math.sqrt(dx2**2 + dy2**2)
+            return min(d1, d2)
+            
+        ix = dx_line * u
+        iy = dy_line * u
+        return math.sqrt((dx_pt - ix)**2 + (dy_pt - iy)**2)
+
+    def rdp(points, epsilon):
+        dmax = 0.0
+        index = 0
+        for i in range(1, len(points) - 1):
+            d = perpendicular_distance(points[i], points[0], points[-1])
+            if d > dmax:
+                index = i
+                dmax = d
+        if dmax >= epsilon:
+            rec_results1 = rdp(points[:index+1], epsilon)
+            rec_results2 = rdp(points[index:], epsilon)
+            return rec_results1[:-1] + rec_results2
+        else:
+            return [points[0], points[-1]]
+            
+    # Epsilon = 15 meter tolerance to smooth out grid stair-stepping
+    simplified_coords = rdp(coords, epsilon=15.0)
+    
     ips = []
     # Belirsizlik giderme: ardışık noktalar arası azimut farkını bul
     bearings = []
-    for i in range(len(coords) - 1):
-        b = _bearing(coords[i][0], coords[i][1], coords[i+1][0], coords[i+1][1])
+    for i in range(len(simplified_coords) - 1):
+        b = _bearing(simplified_coords[i][0], simplified_coords[i][1], simplified_coords[i+1][0], simplified_coords[i+1][1])
         bearings.append(b)
     
     for i in range(1, len(bearings)):
@@ -158,8 +202,8 @@ def _detect_intersection_points(coords, min_deflection_deg=5.0):
         if abs_delta >= min_deflection_deg:
             ips.append({
                 "index": i,
-                "lat": coords[i][0],
-                "lng": coords[i][1],
+                "lat": simplified_coords[i][0],
+                "lng": simplified_coords[i][1],
                 "deflection_deg": round(abs_delta, 2),
                 "deflection_dir": "R" if delta > 0 else "L",
                 "bearing_in": round(bearings[i-1], 2),
@@ -339,7 +383,17 @@ def design_horizontal_alignment(coords, road_class="devlet_yolu_2", road_class_s
     curves = []
     for ip in ips:
         curve = _design_curve(ip, design_speed, road_class_std)
-        curve["station_m"] = stations[min(ip["index"] * sample_step, len(stations)-1)]
+        
+        # En yakın koordinatı bularak istasyon değerini ata
+        best_idx = 0
+        min_d = float('inf')
+        for idx_c, c in enumerate(coords):
+            d = _haversine(ip["lat"], ip["lng"], c[0], c[1])
+            if d < min_d:
+                min_d = d
+                best_idx = idx_c
+                
+        curve["station_m"] = stations[best_idx]
         curve["station_km"] = f"{int(curve['station_m'] // 1000)}+{int(curve['station_m'] % 1000):03d}"
         curve["lat"] = ip["lat"]
         curve["lng"] = ip["lng"]
@@ -497,8 +551,8 @@ def design_horizontal_alignment(coords, road_class="devlet_yolu_2", road_class_s
         c2 = curves[i+1]
         
         # Ardışık kurplar arası net aliyiman mesafesi
-        c1_end = c1["station_km"] * 1000 + c1["T"]
-        c2_start = c2["station_km"] * 1000 - c2["T"]
+        c1_end = float(c1["station_m"]) + float(c1["T"])
+        c2_start = float(c2["station_m"]) - float(c2["T"])
         tangent_between = c2_start - c1_end
         
         if c1["delta_dir"] == c2["delta_dir"]:

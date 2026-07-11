@@ -110,7 +110,7 @@ def fetch_osm_features(bounds, grid_size, progress_cb=None):
            Başarısız olursa None döner.
     """
     if progress_cb:
-        progress_cb("🗺️ OpenStreetMap + CORINE arazi verileri çekiliyor...")
+        progress_cb("🗺️ Bölgesel arazi ve altyapı verileri derleniyor...")
 
     bbox = f"{bounds[0][0]},{bounds[0][1]},{bounds[1][0]},{bounds[1][1]}"
     area_km2 = _estimate_bbox_area_km2(bounds)
@@ -189,20 +189,36 @@ def fetch_osm_features(bounds, grid_size, progress_cb=None):
     out geom {element_limit};
     """
 
-    try:
-        post_data = urllib.parse.urlencode({"data": query}).encode("utf-8")
-        req = urllib.request.Request(
-            OVERPASS_URL,
-            data=post_data,
-            headers={"User-Agent": "GeoPath/2.0"},
-            method="POST"
-        )
+    post_data = urllib.parse.urlencode({"data": query}).encode("utf-8")
+    
+    OVERPASS_URLS = [
+        "https://overpass-api.de/api/interpreter",
+        "https://lz4.overpass-api.de/api/interpreter",
+        "https://z.overpass-api.de/api/interpreter",
+        "https://overpass.kumi.systems/api/interpreter",
+        "https://maps.mail.ru/osm/tools/overpass/api/interpreter"
+    ]
+    
+    result = None
+    for url in OVERPASS_URLS:
+        try:
+            if progress_cb: progress_cb("🌍 Arazi detayları işleniyor...")
+            req = urllib.request.Request(
+                url,
+                data=post_data,
+                headers={"User-Agent": "GeoPath/2.0"},
+                method="POST"
+            )
+            with urllib.request.urlopen(req, context=_ssl_ctx, timeout=REQUEST_TIMEOUT) as resp:
+                result = json.loads(resp.read().decode())
+                if result and "elements" in result:
+                    break
+        except Exception as e:
+            print(f"[OSM] Sunucu başarısız ({url}): {e}")
+            continue
 
-        with urllib.request.urlopen(req, context=_ssl_ctx, timeout=REQUEST_TIMEOUT) as resp:
-            result = json.loads(resp.read().decode())
-
-    except Exception as e:
-        print(f"[OSM] Overpass API hatası: {e}")
+    if not result:
+        print("[OSM] Tüm Overpass sunucuları başarısız oldu!")
         return None
 
     elements = result.get("elements", [])
@@ -270,9 +286,15 @@ def fetch_osm_features(bounds, grid_size, progress_cb=None):
             tags.get("amenity") in ("university", "college", "school", "hospital", "prison", "police", "clinic", "kindergarten") or
             "military" in tags
         )
-        if is_restricted:
-            restricted_count += 1
-            name = tags.get("name", tags.get("amenity", tags.get("landuse", "Özel/Kamu Alanı")))
+        is_named_settlement = (is_building or place_type) and "name" in tags
+        
+        if is_restricted or is_named_settlement:
+            if is_restricted:
+                restricted_count += 1
+                name = tags.get("name", tags.get("amenity", tags.get("landuse", "Özel/Kamu Alanı")))
+            else:
+                name = tags.get("name", "Yerleşim Alanı")
+            
             restricted_polygons.append({
                 "name": name,
                 "type": "restricted",
@@ -297,7 +319,7 @@ def fetch_osm_features(bounds, grid_size, progress_cb=None):
             highway_grp = 2
         elif highway_type in ("secondary", "secondary_link"):
             highway_grp = 3
-        elif highway_type in ("tertiary", "tertiary_link"):
+        elif highway_type in ("tertiary", "tertiary_link", "unclassified", "residential", "service"):
             highway_grp = 4
             
         if highway_grp > 0: road_count += 1
@@ -392,7 +414,7 @@ def fetch_osm_features(bounds, grid_size, progress_cb=None):
             layer /= mx
 
     if progress_cb:
-        progress_cb("🗺️ OSM + CORINE verileri işlendi")
+        progress_cb("🗺️ Arazi ve altyapı verileri başarıyla işlendi")
 
     print(f"[OSM] ✓ Su: {water_count} | Yerleşim: {settle_count} | Özel/Kamu Alanı: {restricted_count} | "
           f"Bitki: {veg_count} | Tarım: {farm_count} | Koruma: {protected_count} | "
