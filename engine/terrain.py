@@ -79,15 +79,15 @@ def generate_layers(rows, cols, seed=None):
     # 7. YERLEŞIM ALANI (Settlement) — gaussian kümeler
     settlement = np.zeros((rows, cols))
     for _ in range(np.random.randint(4, 9)):
-        cy = np.random.randint(15, rows - 15)
-        cx = np.random.randint(15, cols - 15)
+        cy = np.random.randint(min(15, rows - 1), max(16, rows - 15)) if rows > 30 else np.random.randint(0, rows)
+        cx = np.random.randint(min(15, cols - 1), max(16, cols - 15)) if cols > 30 else np.random.randint(0, cols)
         r = np.random.uniform(8, 22)
         dist = np.sqrt((yy - cy)**2 + (xx - cx)**2)
         settlement += np.exp(-(dist**2) / (2 * r**2))
     if settlement.max() > 0:
         settlement = settlement / settlement.max()
 
-    restricted = (slope > 0.8).astype(float) | (hydrology > 0.7).astype(float)
+    restricted = np.logical_or(slope > 0.8, hydrology > 0.7).astype(float)
 
     return {
         "elevation": elevation,
