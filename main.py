@@ -554,35 +554,32 @@ def run_analysis(start, end, waypoints=None, season="auto", profile="balanced", 
                 cell_y = (bounds[1][0] - bounds[0][0]) * 111320 / (gs - 1)
                 cell_x = (bounds[1][1] - bounds[0][1]) * 111320 * math.cos(math.radians(mid_lat)) / (gs - 1)
 
-                # ── PARALEL ÇALIŞTIRMA (Brownfield & Greenfield) ──
-                import concurrent.futures
+                # ── SIRALI ÇALIŞTIRMA (Gevent Uyumlu) ──
+                # Eel (gevent) tabanlı olduğu için ThreadPoolExecutor websocket'i bloke edip çökmesine sebep olabilir.
                 
-                with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
-                    # Senaryo 1: Brownfield (Mevcut yola sadık)
-                    future_b = executor.submit(
-                        find_path_multiresolution,
-                        cost_grid, g1, g2, 
-                        elev_data, layers.get("road_network"), 
-                        road_class, "brownfield",
-                        layers.get("slope"), layers.get("hydrology"),
-                        layers.get("restricted"), layers.get("settlement"),
-                        cell_y, cell_x, aadt, _progress
-                    )
-                    
-                    # Senaryo 2: Greenfield (Serbest koridor)
-                    future_g = executor.submit(
-                        find_path_multiresolution,
-                        cost_grid, g1, g2, 
-                        elev_data, layers.get("road_network"), 
-                        road_class, "greenfield",
-                        layers.get("slope"), layers.get("hydrology"),
-                        layers.get("restricted"), layers.get("settlement"),
-                        cell_y, cell_x, aadt, _progress
-                    )
-                    
-                    # Sonuçları bekle
-                    seg_b = future_b.result()
-                    seg_g = future_g.result()
+                # Senaryo 1: Brownfield (Mevcut yola sadık)
+                seg_b = find_path_multiresolution(
+                    cost_grid, g1, g2, 
+                    elev_data, layers.get("road_network"), 
+                    road_class, "brownfield",
+                    layers.get("slope"), layers.get("hydrology"),
+                    layers.get("restricted"), layers.get("settlement"),
+                    cell_y, cell_x, aadt, _progress
+                )
+                
+                eel.sleep(0.1)  # WebSocket ping'ine cevap vermek için event loop'u rahatlat
+                
+                # Senaryo 2: Greenfield (Serbest koridor)
+                seg_g = find_path_multiresolution(
+                    cost_grid, g1, g2, 
+                    elev_data, layers.get("road_network"), 
+                    road_class, "greenfield",
+                    layers.get("slope"), layers.get("hydrology"),
+                    layers.get("restricted"), layers.get("settlement"),
+                    cell_y, cell_x, aadt, _progress
+                )
+                
+                eel.sleep(0.1)
 
                 if not seg_b: seg_b = seg_g
                 if not seg_g: seg_g = seg_b
