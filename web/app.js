@@ -7,12 +7,12 @@ window.addEventListener('load', () => {
         i++;
         if (i < msgs.length && statusEl) statusEl.textContent = msgs[i];
         if (i >= msgs.length) clearInterval(interval);
-    }, 900);
+    }, 250);
     setTimeout(() => {
         const s = document.getElementById('splash');
         s.style.opacity = '0';
-        setTimeout(() => { s.style.display = 'none'; }, 1000);
-    }, 2800);
+        setTimeout(() => { s.style.display = 'none'; }, 400);
+    }, 700);
 
     // ── USER SESSION DISPLAY ──
     try {
@@ -209,9 +209,6 @@ document.querySelectorAll('.ib-btn[data-fp]').forEach(btn => {
         } else {
             fp.classList.add('open');
             btn.classList.add('active');
-            // Bring to front
-            highestZIndex++;
-            fp.style.zIndex = highestZIndex;
         }
     });
 });
@@ -314,7 +311,7 @@ function setStart(c) {
     if (!inpS.value) inpS.value = `${c.lat.toFixed(5)}, ${c.lng.toFixed(5)}`;
     updateWpPanelLabels();
     checkReady();
-    map.flyTo([c.lat, c.lng], 14, { duration: 0.8 }); // Haritayı o konuma kaydır
+    focusPlan(c);
 }
 function setEnd(c) {
     if (endMarker) map.removeLayer(endMarker);
@@ -334,7 +331,12 @@ function setEnd(c) {
     if (!inpE.value) inpE.value = `${c.lat.toFixed(5)}, ${c.lng.toFixed(5)}`;
     updateWpPanelLabels();
     checkReady();
-    map.flyTo([c.lat, c.lng], 14, { duration: 0.8 }); // Haritayı o konuma kaydır
+    focusPlan(c);
+}
+/** Tek nokta varsa ona, ikisi de varsa bütün plana odaklanır. */
+function focusPlan(c) {
+    if (startCoords && endCoords && window.fitPlan) fitPlan();
+    else if (!map.getBounds().contains([c.lat, c.lng]) || map.getZoom() < 9) map.flyTo([c.lat, c.lng], 11, { duration: 0.8 });
 }
 function checkReady() { anaBtn.disabled = !(startCoords && endCoords); }
 
@@ -462,7 +464,6 @@ function renderWaypointList() {
         div.querySelector('.wp-pick').addEventListener('click', () => {
             wpPickMode = { index: i };
             map.getContainer().style.cursor = 'crosshair';
-            wpPanel.classList.add('hidden');
             toast('Haritadan durak konumu seçin...', 'inf');
         });
 
@@ -676,7 +677,7 @@ function renderAIWizard(questions) {
         // "Geç" butonu — bu soruyu boş bırakıp algoritmaya karar verdirmek için
         const skipBtn = document.createElement('button');
         skipBtn.className = 'aiw-opt-btn aiw-skip-btn';
-        skipBtn.innerHTML = `<span class="material-icons-round">skip_next</span><span>Geç (A.I. Karar Versin)</span>`;
+        skipBtn.innerHTML = `<span class="material-icons-round">skip_next</span><span>Fark etmez</span>`;
         skipBtn.onclick = () => {
             optsDiv.querySelectorAll('.aiw-opt-btn').forEach(b => b.classList.remove('selected'));
             skipBtn.classList.add('selected');
@@ -799,15 +800,9 @@ anaBtn.addEventListener('click', () => {
         toast('Lütfen Başlangıç ve Bitiş noktalarını seçin.', 'err');
         return;
     }
-    // Show Analysis Mode Selection Modal instead of directly starting
-    if (!ignoreOpt) {
-        renderSegmentLaneSelectors();
-        amodeModal.classList.remove('hidden');
-        anaBtn.disabled = true;
-    } else {
-        // If ignoreOpt is true, it means we are returning from AI strategy wizard
-        startAnalysisProcess();
-    }
+    detailedAnalysisParams = null;
+    if (!ignoreOpt) aiPreferences = {};     // önceki analizin tercihleri taşınmasın
+    startAnalysisProcess();
 });
 
 async function startAnalysisProcess() {
@@ -815,7 +810,7 @@ async function startAnalysisProcess() {
     anaBtn.disabled = true;
 
     if (!ignoreOpt) {
-        anaBtn.innerHTML = `<span class="material-icons-round spin">sync</span>A.I. Tarama...`;
+        anaBtn.innerHTML = `<span class="material-icons-round spin">sync</span>Ön tarama...`;
         try {
             // İlk önce stratejik kararları soralım
             const strategyCheck = await eel.get_ai_strategy_questions(startCoords, endCoords)();
@@ -930,7 +925,6 @@ function renderResult(r, { fly = true } = {}) {
     window.GEO.data = r;
     window._lastAnalysisResult = r;
     window._lastRoadClass = r.road_class;
-    document.getElementById('icon-bar').style.display = 'flex';
     if (typeof clearHeatmap === 'function') clearHeatmap();
 
     // Tasarlanan eksen aynen çizilir (yeniden yumuşatma yapılmaz)
@@ -938,6 +932,8 @@ function renderResult(r, { fly = true } = {}) {
     if (routeLayer) map.removeLayer(routeLayer);
     routeLayer = L.featureGroup().addTo(map);
     drawAlternative(r);
+    Object.defineProperty(r, '_idx', { value: stationIndexer(coords), enumerable: false, configurable: true });
+    drawSegments(r, routeLayer);
     (r.route.segments_coords?.length ? r.route.segments_coords : [{ coords, lanes: 2 }]).forEach(seg =>
         GeoRoadRenderer.drawAsphaltRoad(seg.coords, routeLayer, seg.lanes, r.road_class));
 
@@ -952,6 +948,7 @@ function renderResult(r, { fly = true } = {}) {
     GeoRoadRenderer.renderStructuresOnRoad(r.critical_points || [], coords, routeLayer, r.route.distance_km);
     GeoRoadRenderer.attachZoomListener(map, () => routeLayer);
     GeoRoadRenderer.updateZoom(map, routeLayer);
+    styleSegments();
 
     if (startMarker) startMarker.setLatLng(coords[0]);
     if (endMarker) endMarker.setLatLng(coords[coords.length - 1]);
@@ -963,7 +960,7 @@ function renderResult(r, { fly = true } = {}) {
     window.lastElevationData = r.elevation_profile || null;
     window.lastEarthworksData = r.earthworks || null;
     // Bir panelin hatası diğerlerini engellemesin
-    [() => renderAllPanels(r), () => renderSourcesPanel(r.data_sources), () => renderXAIPanel(r),
+    [() => renderSummary(r), () => renderAllPanels(r), () => renderSourcesPanel(r.data_sources), () => renderXAIPanel(r),
      () => renderInsightCard(r), () => renderEngineeringPanels(r), () => renderKGMPanels(r),
      () => showElevationProfile(r.elevation_profile, r.earthworks), () => renderRouteInspector(r)]
         .forEach(f => { try { f(); } catch (e) { console.error('[Panel]', e); } });
@@ -971,16 +968,55 @@ function renderResult(r, { fly = true } = {}) {
     clrBtn.classList.remove('hidden');
 }
 
-const MODE_LABEL = { brownfield: 'Mevcut koridor', greenfield: 'Yeni güzergâh', manual: 'Düzenlenmiş güzergâh' };
+const ALT_COLOR = { existing: '#1560a8', brownfield: '#0c7a4b', greenfield: '#dd5a12' };
 
 function drawAlternative(r) {
     if (window._altLayer) { map.removeLayer(window._altLayer); window._altLayer = null; }
-    const a = r.alternative;
-    if (!a) return;
-    window._altLayer = L.polyline(a.coords, { color: '#7c3aed', weight: 4, opacity: 0.65, dashArray: '8 8' })
-        .bindTooltip(`<b>Seçilmeyen alternatif: ${MODE_LABEL[a.mode] || ''}</b><br>${a.distance_km} km · `
-            + `${a.cost_million_tl} M₺ · risk ${a.risk_score}/100`, { sticky: true })
-        .addTo(map);
+    window._altLayer = L.featureGroup().addTo(map);
+    (r.alternatives || []).forEach(a => {
+        const tip = `<div class="alt-tip"><b>${esc(a.label)}</b><br>${a.distance_km} km, ${Math.round(a.cost_million_tl)} M₺<br>Seçmek için tıklayın</div>`;
+        const line = L.polyline(a.coords, { color: ALT_COLOR[a.mode] || '#64747f', weight: 4, opacity: 0.6, dashArray: '2 8' }).addTo(window._altLayer);
+        // İnce çizgiye tıklamayı kolaylaştıran görünmez şerit
+        L.polyline(a.coords, { color: '#000', weight: 18, opacity: 0 }).bindTooltip(tip, { sticky: true })
+            .on('mouseover', () => line.setStyle({ opacity: 1, weight: 6 })).on('mouseout', () => line.setStyle({ opacity: 0.6, weight: 4 }))
+            .on('click', e => { L.DomEvent.stop(e); chooseAlternative(a.mode); }).addTo(window._altLayer);
+    });
+}
+
+/** Mevcut yol / yeni yol / tünel / köprü kesimlerini yolun kenarında renkli bant olarak çizer. */
+function drawSegments(r, group) {
+    const P = r.elevation_profile || [], css = getComputedStyle(document.body);
+    const kind = p => p.structure === 'tunnel' ? 'tn' : p.structure === 'bridge' ? 'br' : p.existing ? 'ex' : 'nw';
+    if (P.length < 2 || P[0].existing === undefined) return;
+    const bands = window._bands = L.featureGroup().addTo(group);
+    for (let i = 0; i < P.length - 1;) {
+        const k = kind(P[i]);
+        let j = i;
+        while (j < P.length - 1 && kind(P[j]) === k) j++;
+        const a = P[i].km, b = P[j].km, n = r.route.coords.length, T = P[P.length - 1].km;
+        // Bant, seyreltilmiş profilden değil eksenin kendi noktalarından çizilir.
+        const c = r.route.coords.slice(Math.max(0, r._idx(a, n, T)), r._idx(b, n, T) + 2);
+        if (c.length > 1) L.polyline(c, { color: css.getPropertyValue('--' + k).trim(), weight: 13, opacity: 0.55, lineCap: 'butt', interactive: false }).addTo(bands);
+        i = j;
+    }
+}
+
+/** Uzaktan bakınca kesim rengi asfaltın üstünde, yakında yolun kenarında görünür. */
+function styleSegments() {
+    const b = window._bands;
+    if (!b || !map.hasLayer(b)) return;
+    const far = map.getZoom() < 14;
+    b.setStyle(far ? { weight: 5, opacity: 1 } : { weight: 17, opacity: 0.6 });
+    if (far) b.bringToFront(); else b.bringToBack();
+}
+map.on('zoomend', styleSegments);
+
+/** Km → eksen noktası indeksi (eksen boyunca gerçek uzunlukla). */
+function stationIndexer(coords) {
+    const s = [0];
+    for (let i = 1; i < coords.length; i++) s.push(s[i - 1] + map.distance(coords[i - 1], coords[i]));
+    const T = s[s.length - 1];
+    return (km, n, total) => { let lo = 0, hi = n - 1; const v = km / total * T; while (lo < hi) { const m = (lo + hi) >> 1; if (s[m] < v) lo = m + 1; else hi = m; } return lo; };
 }
 
 function drawRestricted(polys) {
@@ -1416,76 +1452,7 @@ function initCustomSelects() {
 }
 document.addEventListener('DOMContentLoaded', () => {
     initCustomSelects();
-    initDraggablePanels();
 });
-
-// ═══════════════════════════════════════════
-// PANEL YÖNETİMİ (Drag & Drop + Z-Index)
-// ═══════════════════════════════════════════
-let highestZIndex = 1000;
-
-function initDraggablePanels() {
-    document.querySelectorAll('.fp').forEach(panel => {
-        const head = panel.querySelector('.fp-head');
-        if (!head) return;
-
-        head.style.cursor = 'grab';
-        let pos1 = 0, pos2 = 0, pos3 = 0, pos4 = 0;
-
-        head.onmousedown = function (e) {
-            // Buton veya input'lara tıklanmışsa sürükleme yapma
-            if (e.target.closest('button') || e.target.closest('input')) return;
-            e.preventDefault();
-
-            // Paneli en öne getir
-            highestZIndex++;
-            panel.style.zIndex = highestZIndex;
-
-            head.style.cursor = 'grabbing';
-            pos3 = e.clientX;
-            pos4 = e.clientY;
-
-            document.onmouseup = closeDragElement;
-            document.onmousemove = elementDrag;
-        };
-
-        function elementDrag(e) {
-            e.preventDefault();
-            pos1 = pos3 - e.clientX;
-            pos2 = pos4 - e.clientY;
-            pos3 = e.clientX;
-            pos4 = e.clientY;
-
-            // Eğer panel önceden right/bottom ile konumlanmışsa, onları ezip top/left'e çeviriyoruz
-            const rect = panel.getBoundingClientRect();
-            panel.style.bottom = 'auto';
-            panel.style.right = 'auto';
-            panel.style.transform = 'none';
-
-            let newTop = rect.top - pos2;
-            let newLeft = rect.left - pos1;
-
-            // Ekran dışına taşmasını engelle
-            newTop = Math.max(0, Math.min(newTop, window.innerHeight - 50));
-            newLeft = Math.max(0, Math.min(newLeft, window.innerWidth - 100));
-
-            panel.style.top = newTop + "px";
-            panel.style.left = newLeft + "px";
-        }
-
-        function closeDragElement() {
-            document.onmouseup = null;
-            document.onmousemove = null;
-            head.style.cursor = 'grab';
-        }
-
-        // Tıklandığında da öne getir (başlık dışında bir yerine tıklandığında)
-        panel.addEventListener('mousedown', () => {
-            highestZIndex++;
-            panel.style.zIndex = highestZIndex;
-        });
-    });
-}
 
 // ═══════════════════════════════════════════
 // MOTOR KARARLARI (XAI INSIGHT CARD) MANTIĞI
@@ -1532,19 +1499,9 @@ window.renderInsightCard = function (r) {
                 </div>
             `;
             xaiLogContainer.appendChild(el);
-            // Otomatik aşağı kaydır
-            const xaiBody = document.querySelector('.xai-body');
-            if (xaiBody) xaiBody.scrollTop = xaiBody.scrollHeight;
         }, delay);
-        delay += 250; // Her log 600ms arayla düşsün
     });
 
-    // Panel kapalıysa otomatik genişlesin
-    setTimeout(() => {
-        if (!xaiCard.classList.contains('expanded')) {
-            xaiCard.classList.add('expanded');
-        }
-    }, 1000);
 };
 
 // ═══════════════════════════════════════════
@@ -1558,8 +1515,7 @@ window.updateUploadBtnTitle = function () {
         btn.title = "Yüklenen Katmanlar:\n" + window.loadedCustomFiles.map(f => "• " + f).join('\n') + "\n\n(Yeni eklemek için tıklayın)";
         const subtitle = btn.querySelector('.fu-subtitle');
         if (subtitle) {
-            subtitle.innerText = `${window.loadedCustomFiles.length} KATMAN HAZIR`;
-            subtitle.style.color = '#34d399'; // Canlı yeşil
+            subtitle.textContent = `${window.loadedCustomFiles.length} katman eklendi`;
         }
     } else {
         btn.title = "Dışarıdan Özel CBS Verisi Yükle (MTA, GeoJSON vb.)";

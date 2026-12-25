@@ -436,7 +436,7 @@ def build(P, V, std, utm, step=10.0, ex=None):
         for i in range(len(P) - 1):
             if e[i] and e[i + 1] and at[i + 1] > at[i]:
                 follow[at[i]:at[i + 1] + 1] = True
-    return {"follow": follow, "xy": xy, "sta": stations(xy), "kappa": kappa, "elements": elements,
+    return {"follow": follow, "ex": np.zeros(len(P), bool) if ex is None else np.asarray(ex, bool), "xy": xy, "sta": stations(xy), "kappa": kappa, "elements": elements,
             "curves": curves, "pis": P}
 
 

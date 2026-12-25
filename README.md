@@ -11,7 +11,8 @@ geometrisi kurulmuş, metrajı ve maliyeti çıkarılmış** bir yol ön tasarı
 | Adım | Yöntem | Kod |
 |---|---|---|
 | Veri | Yükseklik (~30 m), OpenStreetMap, USGS/AFAD, NASA FIRMS, Open-Meteo — paralel, önbellekli | `engine/real_data/` |
-| Koridor | Yön durumlu A* (16 yön, Numba); maliyet = yaşam döngüsü maliyeti (M₺) | `engine/pathfinder.py` |
+| Koridor | Yol kotunu da arayan 3B A* + gerçek yol ağı; mevcut yola bağlanır, izler, ayrılır | `engine/pathfinder.py`, `engine/roadnet.py` |
+| Seçenekler | Mevcut yol ağırlıklı, karma ve yeni güzergâh; tek tıkla geçiş | `engine/strategy_selector.py` |
 | Yatay tasarım | Klotoid–daire–klotoid kurplar, asgari yarıçap, dever, görüş mesafesi | `engine/alignment.py` |
 | Düşey tasarım | Doğrusal programlama ile kırmızı kot; eğim ve K değeri kısıt olarak | `engine/profile.py` |
 | Sanat yapıları | Akarsu kesişiminden köprü/menfez, kot farkından viyadük/tünel | `engine/structures.py` |
@@ -54,9 +55,14 @@ NASA FIRMS anahtarı da aynı ekrana girilir; anahtar yoksa katman "Alınamadı"
 
 ## Sabit kurallar
 
+- Yeni tünelde boyuna eğim %5'i geçmez; %3'ün üstü ek maliyet sayılır (AB 2004/54/EC).
 - Yol eğimi hiçbir koşulda %8'i geçmez (`MAX_GRADE_CAP`). Uç kota bu eğimle ulaşılamıyorsa sonuç ihlal olarak bildirilir.
 - Mevcut yolu kullanan seçenek, kullandığı oranda ek puan alır (`BROWNFIELD_BONUS`).
 - Alınamayan veri rastgele sayıyla doldurulmaz; Veri Kaynakları panelinde "Alınamadı" görünür.
+
+## Algoritma
+
+Motorun çalışması, düzeltilen hatalar, ölçümler ve bilinen sınırlar: [docs/ALGORITMA.md](docs/ALGORITMA.md)
 
 ## Geliştirme
 

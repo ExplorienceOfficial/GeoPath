@@ -11,7 +11,7 @@
         : '<p>Yok</p>';
 
     function render(r) {
-        const R = r.route, H = r.horizontal_alignment, V = r.vertical_alignment, C = r.cost_data, S = r.strategy?.comparison;
+        const R = r.route, H = r.horizontal_alignment, V = r.vertical_alignment, C = r.cost_data, S = r.strategy?.options;
         const q = r.quality_gate;
         let h = '';
         h += card('Tasarım özeti', kv([
@@ -19,20 +19,21 @@
             ['Şerit', R.lanes?.[0]], ['Uzunluk', `${nf(R.distance_km, 2)} km`],
             ['Mevcut yol / yeni yol', `${nf(R.on_road_km, 1)} / ${nf(R.off_road_km, 1)} km`],
             ['Yolun en büyük eğimi', `%${R.max_slope_pct} (sınır %${r.slope_limit})`],
+            ['Yeni tünelde en büyük eğim', V.tunnel_max_grade_pct ? `%${V.tunnel_max_grade_pct} (sınır %${V.tunnel_grade_limit_pct})` : '—'],
             ['Arazinin en dik eğimi', `%${R.terrain_max_slope_pct}`],
             ['Yatay / düşey kurp', `${H.curve_count} / ${V.vpi_count}`], ['En küçük yarıçap', `${nf(H.min_radius)} m`],
             ['Yarma / dolgu', `${nf(V.cut_fill.total_cut_m3)} / ${nf(V.cut_fill.total_fill_m3)} m³`]]));
         if (r.assumptions?.length) h += card('Varsayımlar', '<ul>' + r.assumptions.map(a => `<li>${esc(a)}</li>`).join('') + '</ul>');
         h += card(`Kalite kapısı: ${q.verdict_display.label} (${q.score}/100)`, `<p>${esc(q.summary)}</p>`
             + [...q.blockers, ...q.majors, ...q.minors].map(b => `<p><b>${esc(b.title)}</b><br><small>${esc(b.note || b.action || '')}</small></p>`).join(''));
-        if (S && r.alternative) h += card('Strateji karşılaştırması', grid(['Ölçüt', 'Mevcut yol', 'Yeni yol'], [
-            ['Ekonomik', S.brownfield_criteria.economic, S.greenfield_criteria.economic],
-            ['Güvenlik', S.brownfield_criteria.safety, S.greenfield_criteria.safety],
-            ['Çevre', S.brownfield_criteria.environmental, S.greenfield_criteria.environmental],
-            ['Sosyal', S.brownfield_criteria.social, S.greenfield_criteria.social],
-            ['Mühendislik', S.brownfield_criteria.engineering, S.greenfield_criteria.engineering],
-            ['ÇKA puanı', S.brownfield_score, S.greenfield_score], ['Mevcut yol önceliği', `+${S.brownfield_bonus}`, '—'],
-            ['20 yıllık toplam maliyet (M₺)', nf(S.brownfield_npv), nf(S.greenfield_npv)]]));
+        if (S?.length > 1) {
+            const L = r.strategy.criteria_labels;
+            h += card('Seçeneklerin karşılaştırması', grid(['Ölçüt', ...S.map(o => o.label)], [
+                ...Object.keys(L).map(k => [L[k], ...S.map(o => o.criteria[k])]),
+                ['Çok kriterli puan', ...S.map(o => o.score)], ['Mevcut yol önceliği', ...S.map(o => `+${o.bonus}`)],
+                ['Toplam', ...S.map(o => o.total)], ['Yatırım (M₺)', ...S.map(o => nf(o.cost))],
+                ['Karara esas 20 yıllık gider (M₺)', ...S.map(o => nf(o.decision_cost))]]), true);
+        }
         h += card('Sanat yapıları', grid(['Yapı', 'KM', 'Boy (m)', 'M₺'],
             r.structures.map(s => [s.title, s.km, nf(s.length_m), s.existing ? 'mevcut' : nf(s.cost_million_tl, 1)])));
         if (r.junctions?.length) h += card('Kavşak ön önerileri', grid(['Kesişen yol', 'KM', 'Açı', 'Önerilen tip', 'Görüş (m)', 'M₺', 'Not'],

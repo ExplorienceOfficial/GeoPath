@@ -128,7 +128,7 @@ def run_quality_gate(route, horizontal_alignment, vertical_alignment, road_class
         majors.append({
             "code": "QG-M001",
             "category": "Boyuna Eğim",
-            "title": f"Düz arazi eğim limiti aşıldı: %{max_slope:.1f} > %{flat_limit}",
+            "title": f"En büyük eğim %{max_slope:.1f}: düz arazide sınır %{flat_limit:.0f}, dağlıkta %{slope_limit:.0f}",
             "note": "Dağlık arazi sınıfında kabul edilebilir, arazi sınıflandırması doğrulanmalı",
         })
     

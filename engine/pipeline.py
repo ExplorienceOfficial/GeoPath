@@ -90,7 +90,7 @@ class Context:
 
 
 MODE_LABELS = {**LABELS, "manual": "Elle düzenlenen güzergâh"}
-_LAST = {"ctx": None, "evs": {}, "strategy": None}
+_LAST = {"ctx": None, "evs": {}, "strategy": None, "al": None}
 
 
 # ── Yardımcılar ──────────────────────────────────────────────────────────
@@ -476,6 +476,7 @@ def _legs(ctx, ev):
 
 def _assemble(ctx, ev, alts, strategy, cb):
     route, sta, ll = ev["route"], ev["sta"], ev["ll"]
+    _LAST["al"] = ev["al"]
     route["segments_coords"] = _legs(ctx, ev)
     route["lanes"] = [ctx.lanes] * len(route["segments_coords"])
     prof = _elevation_profile(ev)
@@ -674,6 +675,31 @@ def select_alternative(mode, progress=None):
                      progress or (lambda *a: None))
 
 
+def _merge_edit(xy, axis, pis, ex, tol=3.0):
+    """
+    Düzenleme tutamaçları hattın seyreltilmiş hâlidir. İki ucu da yerinde duran kesimde
+    tasarımın kendi some noktaları (ve mevcut yol işaretleri) aynen kullanılır; yalnız
+    kullanıcının oynattığı kesim değişir. Döner: (PI'lar, mevcut_yol_mu)
+    """
+    near = lambda q: [np.hypot(*(axis - p).T) for p in q]
+    d, at_pi = near(xy), np.array([int(np.argmin(v)) for v in near(pis)])
+    at = [int(np.argmin(v)) for v in d]
+    same = [float(v.min()) < tol for v in d]
+    P, E = [xy[0]], [False]
+    n = len(xy) - 1
+    kept = [same[i] and same[i + 1] and at[i + 1] > at[i] for i in range(n)]
+    for i in range(n):
+        if kept[i]:
+            m = (at_pi > at[i]) & (at_pi < at[i + 1])
+            P += list(pis[m])
+            E += list(ex[m])
+        # İki yanı da dokunulmamış tutamaç yeni bir köşe değildir.
+        if i == n - 1 or not (kept[i] and kept[i + 1]):
+            P.append(xy[i + 1])
+            E.append(False)
+    return np.array(P), np.array(E, bool)
+
+
 def reevaluate(coords, progress=None):
     """
     Kullanıcının elle düzenlediği hattı son analizin verileriyle yeniden tasarlar.
@@ -690,17 +716,11 @@ def reevaluate(coords, progress=None):
     if any(not (s <= a <= n and w <= b <= e) for a, b in pts):
         raise AnalysisError("Güzergâh analiz edilen bölgenin dışına taşıyor. Duraklarla yeni analiz başlatın.")
     cb("📏 Düzenlenen güzergâh yeniden tasarlanıyor...", 40)
-    xy = ctx.utm.to_xy(pts)
-    from engine.geo import rdp
-    # Hattın mevcut yolu izleyen kesimlerinde yolun kendi virajları korunur.
-    on = _road_graph(ctx).distance(xy)[0] < 10.0
-    on = gaussian_filter1d(on.astype(float), 3.0, mode="nearest") > 0.8
-    on[[0, -1]] = False
-    fine = rdp(xy, 3.0)
-    idx = np.union1d(rdp(xy, 12.0), fine[on[fine]])
-    P, ex = alignment.make_feasible(xy[idx], ctx.V, ctx.std, ex=on[idx])
+    xy, last = ctx.utm.to_xy(pts), _LAST["al"]
+    P, ex = _merge_edit(xy, last["xy"], last["pis"], last["ex"])
+    P, ex = alignment.make_feasible(P, ctx.V, ctx.std, ex=ex)
     al = alignment.build(P, ctx.V, ctx.std, ctx.utm, max(8.0, float(stations(P)[-1]) / 6000), ex)
     ev = _evaluate(ctx, al, "manual")
-    out = _assemble(ctx, ev, [], None, cb)
+    out = _assemble(ctx, ev, list(_LAST["evs"].values()), None, cb)
     cb("✅ Güzergâh güncellendi", 100)
     return out

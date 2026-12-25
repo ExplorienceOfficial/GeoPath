@@ -442,3 +442,13 @@ def test_boq_csv_sums_to_total(fake_data, tmp_path):
     num = lambda s: float(s.replace(",", "."))
     assert sum(num(x[1]) for x in rows[i + 1:j]) == pytest.approx(num(rows[j][1]), abs=0.05)
     assert any(x and x[0] == "'=1+1" for x in rows)
+
+
+def test_edit_keeps_untouched_part():
+    axis = np.column_stack([np.linspace(0, 1000, 101), np.zeros(101)])
+    pis = np.array([[0, 0], [200, 1.0], [400, 1.0], [700, 1.0], [1000, 0]])
+    ex = np.array([False, True, True, True, False])
+    P, e = pipeline._merge_edit(np.array([[0, 0], [300, 0], [500, 0], [750, 300], [1000.0, 0]]), axis, pis, ex)
+    # İlk 500 m aynen durur; 300'deki tutamaç yeni köşe üretmez, 700'deki eski PI kalkar.
+    assert P.tolist() == [[0, 0], [200, 1], [400, 1], [500, 0], [750, 300], [1000, 0]]
+    assert e.tolist() == [False, True, True, False, False, False]
