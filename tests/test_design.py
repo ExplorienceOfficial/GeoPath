@@ -7,7 +7,7 @@ import zipfile
 import numpy as np
 import pytest
 
-from engine import alignment, auth, costing, custom_layers, exporters, pathfinder, pipeline, profile
+from engine import alignment, auth, costing, custom_layers, exporters, pathfinder, pipeline, profile, roadnet
 from engine import structures as st
 from engine.geo import UTM, polyline_crossings, rdp, stations
 from engine.kgm_standards import ROAD_CLASSES
@@ -112,30 +112,109 @@ def _layers(n=80):
 W = {"slope": 1, "settlement": 1, "hydrology": 1}
 
 
-def _find(L, **kw):
-    return pathfinder.find_corridor(L, W, (40, 5), (40, 74), 50, 50, **kw)[0]
+def _roads(lines, sig=0.5):
+    """(satır, sütun) çizgilerinden 50 m hücreli yol ağı; ortak uçlar kavşaktır."""
+    U36 = UTM(36)
+    xy = [np.array([[5e5 + c * 50, 4.4e6 - r * 50] for r, c in ln], float) for ln in lines]
+    g = roadnet.RoadGraph([{"coords": [tuple(p) for p in U36.to_latlng(q)], "signal": sig} for q in xy], U36)
+    return pathfinder.Roads.from_graph(g, np.column_stack([(4.4e6 - g.xy[:, 1]) / 50, (g.xy[:, 0] - 5e5) / 50]))
+
+
+def _plan(L, **kw):
+    return pathfinder.plan_corridor(L, W, (40, 5), (40, 74), 50, 50, **kw)
+
+
+def _cells(plan):
+    return [tuple(np.round(p).astype(int)) for road, q in plan.parts if not road for p in q]
+
+
+def _road_share(plan):
+    n = [(road, np.hypot(*np.diff(q, axis=0).T).sum()) for road, q in plan.parts if len(q) > 1]
+    return sum(v for r, v in n if r) / sum(v for _, v in n)
 
 
 def test_path_avoids_restricted_and_settlement():
     L = _layers()
     L["restricted"][20:60, 38:42] = 1
-    assert all(L["restricted"][c] < 0.5 for c in _find(L))
+    assert all(L["restricted"][c] < 0.5 for c in _cells(_plan(L)))
     L = _layers()
     L["settlement"][30:50, 30:50] = 1
-    assert not any(L["settlement"][c] > 0 for c in _find(L))
+    assert not any(L["settlement"][c] > 0 for c in _cells(_plan(L)))
 
 
-def test_path_uses_existing_road_only_in_brownfield():
+def test_path_joins_existing_road_and_leaves_it():
+    road = _roads([[(47, 0), (47, 79)]])
+    p = _plan(_layers(), roads=road)
+    # Uçlar yolda değil: bağlantı yolu → mevcut yol → bağlantı yolu
+    assert _road_share(p) > 0.6
+    assert not p.parts[0][0] and not p.parts[-1][0] and any(r for r, _ in p.parts)
+    assert _road_share(_plan(_layers(), roads=road, mode="greenfield")) == 0
+
+
+def test_no_jump_between_crossing_but_unconnected_roads():
+    # İki yol ızgarada kesişir, ortak düğümleri yoktur (üst geçit): birinden diğerine
+    # ancak arazi üzerinden bağlantı yoluyla geçilebilir.
+    r = _roads([[(40, 5), (40, 40.3)], [(10, 40), (75, 40)]])
+    a = np.repeat(np.arange(len(r.rc)), np.diff(r.ptr))
+    on_first = np.abs(r.rc[:, 0] - 40) < 1e-6
+    vertical = np.abs(r.rc[:, 1] - 40) < 1e-6
+    assert not np.any(on_first[a] & ~vertical[a] & vertical[r.nbr] & ~on_first[r.nbr])
+
+
+def test_too_steep_road_is_not_followed():
     L = _layers()
-    L["road_network"][46:49, :] = 0.9
-    on = lambda p: np.mean([L["road_network"][c] > 0 for c in p])
-    assert on(_find(L)) > 0.6 and on(_find(L, mode="greenfield")) < 0.2
+    L["elevation"] += 300 * np.exp(-((np.arange(80)[None] - 40) / 6.0) ** 2)     # %40'a varan sırt
+    p = _plan(L, roads=_roads([[(40, 5), (40, 74)]]))
+    on = np.vstack([q for road, q in p.parts if road] or [np.zeros((0, 2))])
+    assert not np.any(np.abs(on[:, 1] - 36) < 1.5)
 
 
 def test_path_blocked_returns_none():
     L = _layers()
     L["restricted"][:, 40:43] = 1
-    assert _find(L) is None
+    assert _plan(L) is None
+
+
+def test_diagonal_barrier_does_not_leak():
+    n = 60
+    b = np.eye(n, dtype=bool)
+    path, _ = pathfinder.search(np.full((n, n), 50.0), b, (5, 40), (40, 5), 50, 50)
+    assert path is None
+
+
+def test_search_cost_is_symmetric():
+    r = np.random.default_rng(1)
+    c = 30 + 200 * r.random((60, 60))
+    no = np.zeros((60, 60), bool)
+    a = pathfinder.search(c, no, (5, 5), (50, 52), 50, 50)[1]
+    b = pathfinder.search(c, no, (50, 52), (5, 5), 50, 50)[1]
+    assert a == pytest.approx(b, rel=1e-3)
+
+
+# ── Tünel eğimi ──
+
+def test_tunnel_grade_limit_and_no_false_climb():
+    """Kullanıcının bildirdiği hata: hat, tepenin içinde %8 ile tırmanıp geri iniyordu."""
+    s = np.arange(0, 20700, 20.0)
+    g = np.interp(s / 1000, [0, 2, 2.3, 7, 7.3, 7.5, 7.7, 9.1, 9.5, 10.3, 10.6, 11.2, 11.7, 12, 20.7],
+                  [710, 700, 670, 690, 680, 880, 1100, 1050, 860, 820, 710, 690, 580, 560, 540])
+    z, info = profile.optimize(s, g, 9, 2, 0.08, 20, 15, voc=100)
+    t = info["tunnel"]
+    assert t.any() and info["end_gap"] < 0.01
+    assert np.abs(np.gradient(z, s)[t]).max() <= profile.TUNNEL_GRADE + 1e-6
+    assert z[t].max() <= max(g[0], g[-1]) + 5          # uçlardan yükseğe tırmanmaz
+    assert (g - z)[~t].max() < profile.MAX_CUT          # derin kesim açık yarma bırakılmaz
+
+
+def test_existing_road_curves_are_kept():
+    a = np.linspace(0, np.pi, 14)
+    P = np.column_stack([5e5 + 60 * np.cos(a), 4.4e6 + 60 * np.sin(a)])
+    P = np.vstack([[P[0, 0], P[0, 1] - 400], P, [P[-1, 0], P[-1, 1] - 400]])
+    ex = np.array([False] + [True] * 14 + [False])
+    Q, e = alignment.make_feasible(P, 70, STD, ex=ex)
+    al = alignment.build(Q, 70, STD, UTM(36), ex=e)
+    assert al["xy"][:, 1].max() > 4.4e6 + 50            # viraj kesilip atılmadı
+    assert al["follow"].any() and all(c["feasible"] for c in al["curves"] if c["existing"])
 
 
 # ── OSM işleme ──
@@ -279,7 +358,7 @@ def test_pipeline_end_to_end(fake_data, tmp_path):
 
     # Elle düzenleme aynı motordan geçer
     e = pipeline.reevaluate([[39.80, 32.80], [39.75, 32.80], [39.70, 32.86]])
-    assert e["strategy_mode"] == "manual" and e["route"]["distance_km"] > R["distance_km"] - 0.5
+    assert e["strategy_mode"] == "manual" and e["route"]["distance_km"] == pytest.approx(13.1, abs=0.2)
 
 
 def test_detailed_mode_with_empty_lanes(fake_data):

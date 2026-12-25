@@ -28,7 +28,8 @@ CACHE_TTL = 7 * 86400
 
 ROAD_SIGNAL = {
     "motorway": 1.0, "trunk": 0.9, "primary": 0.8, "secondary": 0.65,
-    "tertiary": 0.5, "unclassified": 0.3,
+    "tertiary": 0.5, "unclassified": 0.3, "residential": 0.28, "living_street": 0.28,
+    "road": 0.2, "track": 0.15,
 }
 RESTRICTED_LANDUSE = {"institutional", "military", "education", "cemetery", "religious"}
 RESTRICTED_AMENITY = {"university", "college", "school", "hospital", "prison", "police",
@@ -51,7 +52,8 @@ def _build_query(bounds):
     area = _area_km2(bounds)
     # Büyük bölgelerde ayrıntı düzeyi düşürülür. Sonuç sessizce kırpılmaz:
     # hangi sınıfların istendiği bellidir ve yol ağı her zaman eksiksiz gelir.
-    roads = "motorway|trunk|primary|secondary|tertiary" + ("|unclassified" if area < 2500 else "")
+    roads = "motorway|trunk|primary|secondary|tertiary" + ("|unclassified" if area < 2500 else "") \
+        + ("|residential|living_street|road|track" if area < 1600 else "")
     water = "river|canal" + ("|stream" if area < 6000 else "")
     q = f"""[out:json][timeout:120][maxsize:536870912];
 (way["highway"~"^({roads})(_link)?$"]{bb};way["railway"="rail"]{bb};);out geom qt;
@@ -75,7 +77,7 @@ def _build_query(bounds):
 def _download(bounds, progress_cb=None):
     """Overpass yanıtını önbellekle birlikte getirir. (öğeler, bayat_mı)"""
     from urllib.parse import urlencode
-    cached = get_cache("osm3", bounds, ttl=CACHE_TTL)
+    cached = get_cache("osm4", bounds, ttl=CACHE_TTL)
     if cached:
         return cached, False
     body = urlencode({"data": _build_query(bounds)}).encode()
@@ -91,11 +93,11 @@ def _download(bounds, progress_cb=None):
             els = res.get("elements", [])
             if not els:
                 raise RuntimeError("boş yanıt")
-            set_cache("osm3", bounds, els)
+            set_cache("osm4", bounds, els)
             return els, False
         except Exception as e:
             print(f"[OSM] Sunucu başarısız ({url}): {e}")
-    stale = get_cache("osm3", bounds, ttl=None)
+    stale = get_cache("osm4", bounds, ttl=None)
     if stale:
         print("[OSM] Sunuculara ulaşılamadı — eski önbellek kullanılıyor")
         return stale, True
@@ -285,8 +287,7 @@ def rasterize(els, bounds, gs):
 
     # Yol rasteri: düşük sınıftan yükseğe çizilir, kesişimlerde üst sınıf kalır.
     for r in sorted(roads, key=lambda r: r["signal"]):
-        if not r["highway"].endswith("_link"):
-            cv["road"].line(r["coords"], r["signal"])
+        cv["road"].line(r["coords"], r["signal"])      # bağlantı kolları da ağın parçasıdır
     road = maximum_filter(cv["road"].array(), size=3)
     for b in bridges:
         cv["bridge"].line(b["coords"], 1)

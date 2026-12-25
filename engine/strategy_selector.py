@@ -32,10 +32,14 @@ KGM_CRITERIA_WEIGHTS = {
 }
 
 
-def _score_economic(route, best_npv):
-    """En düşük yaşam döngüsü maliyetli seçenek 100 alır, diğeri oranla düşer."""
-    npv = route.get("total_npv_million_tl") or route.get("cost_million_tl", 0)
-    return round(100 * best_npv / npv) if npv > 0 else 0
+def _decision_cost(route, min_user, user_weight):
+    """
+    Karara esas maliyet (M₺): idarenin 20 yıllık gideri + en kısa seçeneğe göre fazladan
+    taşıt işletme gideri. Her seçenekte ortak olan taşıt gideri katılırsa toplamın %80'ini
+    oluşturur ve iki kat pahalı bir yol bile "neredeyse eşit" görünür.
+    """
+    agency = route.get("agency_npv_million_tl") or route.get("cost_million_tl", 0)
+    return agency + user_weight * (route.get("user_npv_million_tl", 0) - min_user)
 
 
 def _score_safety(route):
@@ -79,109 +83,46 @@ def _score_engineering(route):
     return max(0, round(s))
 
 
-def evaluate_strategies(greenfield_path, brownfield_path, layers, road_class="devlet_yolu_2"):
+LABELS = {"existing": "Mevcut yol ağırlıklı", "brownfield": "Karma güzergâh", "greenfield": "Yeni güzergâh"}
+CRITERIA = {"economic": "Ekonomik verimlilik", "safety": "Trafik güvenliği", "environmental": "Çevresel etki",
+            "social": "Sosyal etki", "engineering": "Mühendislik uygunluğu"}
+
+
+def rank_strategies(routes, user_weight=0.5):
     """
-    KGM Strateji Geliştirme Dairesi — Çok Kriterli Analiz (ÇKA)
-    
-    Her alternatif için 5 kriter puanı hesaplanır, ağırlıklı toplam ile
-    en yüksek puanı alan alternatif önerilir.
-    
-    Mevcut yol önceliği (BROWNFIELD_BONUS) ayrı bir kalem olarak raporlanır.
+    Seçenekleri beş ölçütle puanlar. routes: {mod: rota}. Mevcut yol önceliği
+    (BROWNFIELD_BONUS × mevcut yolu kullanma oranı) ayrı bir kalem olarak raporlanır.
     """
-    if not greenfield_path or not brownfield_path:
-        return None
-
-    npv = [r.get("total_npv_million_tl") or r.get("cost_million_tl", 0)
-           for r in (greenfield_path, brownfield_path)]
-    best_npv = min(npv)
-
-    # ── Her Alternatif İçin 5 Kriter Puanı ──
-    g_scores = {
-        "economic":      _score_economic(greenfield_path, best_npv),
-        "safety":        _score_safety(greenfield_path),
-        "environmental": _score_environmental(greenfield_path, layers),
-        "social":        _score_social(greenfield_path),
-        "engineering":   _score_engineering(greenfield_path),
-    }
-    
-    b_scores = {
-        "economic":      _score_economic(brownfield_path, best_npv),
-        "safety":        _score_safety(brownfield_path),
-        "environmental": _score_environmental(brownfield_path, layers),
-        "social":        _score_social(brownfield_path),
-        "engineering":   _score_engineering(brownfield_path),
-    }
-    
-    # ── Ağırlıklı Toplam (KGM ÇKA Skoru) ──
-    g_total = sum(g_scores[k] * KGM_CRITERIA_WEIGHTS[k] for k in KGM_CRITERIA_WEIGHTS)
-    b_total = sum(b_scores[k] * KGM_CRITERIA_WEIGHTS[k] for k in KGM_CRITERIA_WEIGHTS)
-    
-    # Proje tercihi: altta hazır bir yol varsa (köy yolu bile olsa) onu kullanmak şiddetle
-    # tercih edilir. Avantaj, güzergâhın gerçekten mevcut yolu kullanan oranıyla çarpılır;
-    # raporda ÇKA puanına karıştırılmadan ayrıca gösterilir.
-    bonus = BROWNFIELD_BONUS * brownfield_path.get("road_usage_ratio", 0)
-    b_raw = b_total
-    b_total += bonus
-    
-    # ── Karar ──
-    reasons = []
-    
-    if b_total >= g_total:
-        recommendation = "brownfield"
-        confidence = min(0.95, 0.5 + (b_total - g_total) / 100)
-        reasons.append(f"Mevcut koridor kullanımı makul bulundu. ÇKA: Mevcut {b_raw:.1f} + {bonus:.0f} mevcut yol önceliği, Yeni {g_total:.1f}")
-    else:
-        recommendation = "greenfield"
-        confidence = min(0.95, 0.5 + (g_total - b_total) / 100)
-        reasons.append(f"Yeni güzergah belirgin şekilde daha verimli. ÇKA puanı ({g_total:.1f}) > Mevcut koridor ({b_raw:.1f} + {bonus:.0f} öncelik)")
-    
-    # ── Kriter Bazlı Açıklama ──
-    for key in KGM_CRITERIA_WEIGHTS:
-        diff = b_scores[key] - g_scores[key]
-        labels = {
-            "economic": "Ekonomik Verimlilik",
-            "safety": "Trafik Güvenliği",
-            "environmental": "Çevresel Etki",
-            "social": "Sosyal Etki",
-            "engineering": "Mühendislik Uygunluğu",
-        }
-        if abs(diff) > 10:
-            winner = "Mevcut koridor" if diff > 0 else "Yeni güzergah"
-            reasons.append(f"{labels[key]}: {winner} avantajlı (Δ{abs(diff):.0f} puan)")
-
-    return {
-        "recommended_mode": recommendation,
-        "confidence": round(confidence, 2),
-        "reasoning": reasons,
-        "comparison": {
-            "greenfield_score": round(g_total, 1),
-            "brownfield_score": round(b_raw, 1),
-            "brownfield_bonus": round(bonus, 1),
-            "greenfield_criteria": g_scores,
-            "brownfield_criteria": b_scores,
-            "criteria_weights": KGM_CRITERIA_WEIGHTS,
-            "greenfield_npv": round(npv[0], 1),
-            "brownfield_npv": round(npv[1], 1),
-        }
-    }
+    mu = min(r.get("user_npv_million_tl", 0) for r in routes.values())
+    dc = {m: _decision_cost(r, mu, user_weight) for m, r in routes.items()}
+    low = max(min(dc.values()), 0.01)
+    rows = {}
+    for m, r in routes.items():
+        crit = {"economic": round(100 * low / max(dc[m], 0.01)), "safety": _score_safety(r),
+                "environmental": _score_environmental(r), "social": _score_social(r),
+                "engineering": _score_engineering(r)}
+        score = sum(crit[k] * w for k, w in KGM_CRITERIA_WEIGHTS.items())
+        bonus = BROWNFIELD_BONUS * r.get("road_usage_ratio", 0)
+        # Standart ihlali olan seçenek, ihlalsiz seçenek varken önerilmez.
+        rows[m] = {"mode": m, "label": LABELS.get(m, m), "criteria": crit, "score": round(score, 1),
+                   "bonus": round(bonus, 1), "total": round(score + bonus - 15 * min(3, r.get("geometry_violations", 0)), 1),
+                   "decision_cost": round(dc[m], 1), "cost": r.get("cost_million_tl"),
+                   "distance_km": r.get("distance_km"), "road_usage": r.get("road_usage_ratio", 0)}
+    order = sorted(rows, key=lambda m: -rows[m]["total"])
+    a, b = rows[order[0]], rows[order[1]]
+    reasons = [f"{a['label']} {a['total']:.0f} puanla önde; en yakın seçenek {b['label'].lower()} {b['total']:.0f} puan."]
+    if a["bonus"] >= 1:
+        reasons.append(f"Güzergâhın %{a['road_usage'] * 100:.0f}'i mevcut yolu kullanıyor (+{a['bonus']:.0f} öncelik puanı).")
+    for k, name in CRITERIA.items():
+        d = a["criteria"][k] - b["criteria"][k]
+        if abs(d) > 10:
+            reasons.append(f"{name}: {(a if d > 0 else b)['label'].lower()} {abs(d):.0f} puan daha iyi.")
+    return {"recommended_mode": order[0], "order": order, "options": [rows[m] for m in order],
+            "confidence": round(min(0.95, 0.5 + (a["total"] - b["total"]) / 60), 2),
+            "reasoning": reasons, "criteria_weights": KGM_CRITERIA_WEIGHTS, "criteria_labels": CRITERIA}
 
 
-def get_strategy_description(strategy_data):
-    if not strategy_data:
+def get_strategy_description(s):
+    if not s:
         return ""
-    
-    mode = strategy_data["recommended_mode"]
-    comp = strategy_data.get("comparison", {})
-    
-    if mode == "brownfield":
-        desc = (f"KGM ÇKA sonucu: Mevcut koridor iyileştirmesi önerilmektedir "
-                f"(Puan: {comp.get('brownfield_score', 0):.1f} vs {comp.get('greenfield_score', 0):.1f}). "
-                f"Mevcut yol omurgası ekonomik olarak korunmalıdır.")
-    elif mode == "greenfield":
-        desc = (f"KGM ÇKA sonucu: Yeni güzergah önerilmektedir "
-                f"(Puan: {comp.get('greenfield_score', 0):.1f} vs {comp.get('brownfield_score', 0):.1f}). "
-                f"Mevcut koridorun kısıtları yeni yatırımı gerekli kılmaktadır.")
-    else:
-        desc = "KGM ÇKA sonucu: Hibrit koridor kullanımı önerilmektedir."
-        
-    return desc
+    return f"{s['options'][0]['label']} öneriliyor. " + " ".join(s["reasoning"])

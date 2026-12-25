@@ -11,6 +11,7 @@ Eel'den bağımsızdır; komut satırından ve testlerden doğrudan çağrılabi
 import base64
 import datetime
 import math
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 
 import numpy as np
@@ -23,12 +24,13 @@ from engine.construction import estimate_construction_time, suggest_drilling_poi
 from engine.asset_manager import generate_asset_report
 from engine.eia import generate_eia_report
 from engine.explainer import explain_route_selection
-from engine.geo import (UTM, cell_size_m, haversine_km, ll_to_rc, rc_to_ll, resample, sample_grid,
+from engine.geo import (UTM, cell_size_m, haversine_km, ll_to_rc, rc_to_ll, sample_grid,
                         stations)
 from engine.kgm_standards import ROAD_CLASSES, validate_route_geometry
 from engine.lane_calculator import calculate_optimal_lanes
 from engine.lcca import budget_impact_analysis, calculate_lcca
-from engine.pathfinder import PROFILES, cost_rasters, find_corridor, voc_km
+from engine.pathfinder import PROFILES, Roads, plan_corridor, voc_km
+from engine.roadnet import RoadGraph, upgrade_share
 from engine.quality_gate import run_quality_gate
 from engine.real_data.collector import collect_real_layers
 from engine.real_data.landslide import (calculate_landslide_risk, landslide_report_text,
@@ -36,7 +38,7 @@ from engine.real_data.landslide import (calculate_landslide_risk, landslide_repo
 from engine.real_data.seasonal import apply_seasonal_modifiers, get_season_warnings
 from engine.real_data.weather import fetch_weather
 from engine.safety_ops import analyze_accident_risk, assess_avalanche_risk, calculate_winter_ops
-from engine.strategy_selector import evaluate_strategies, get_strategy_description
+from engine.strategy_selector import LABELS, get_strategy_description, rank_strategies
 from engine.traffic_model import analyze_traffic_demand
 from engine.uys import aashto93_thickness, annual_esal, create_homogeneous_sections
 
@@ -87,7 +89,8 @@ class Context:
         return self.data["layers"]
 
 
-_LAST = {"ctx": None}
+MODE_LABELS = {**LABELS, "manual": "Elle düzenlenen güzergâh"}
+_LAST = {"ctx": None, "evs": {}, "strategy": None}
 
 
 # ── Yardımcılar ──────────────────────────────────────────────────────────
@@ -237,41 +240,43 @@ def _snap_endpoint(ctx, p, radius=150.0):
 
 # ── Tasarım ──────────────────────────────────────────────────────────────
 
-def _corridor_design(ctx, mode, ends, strict=False):
-    """Koridor araması + yatay tasarım. ends: uç ve durakların kesin [lat, lng] konumları."""
+def _plans(ctx, mode, ends):
+    """Durak durak koridor planı; geçiş yoksa None."""
     cy, cx = cell_size_m(ctx.bounds, ctx.gs)
-    cell = math.sqrt(cy * cx)
-    path = []
-    for a, b in zip(ends, ends[1:]):
-        rc = []
-        for q in (a, b):
-            r, c = ll_to_rc(q[0], q[1], ctx.bounds, ctx.gs)
-            rc.append((int(round(float(r))), int(round(float(c)))))
-        leg, _ = find_corridor(ctx.risk_layers, ctx.weights, rc[0], rc[1], cy, cx, ctx.road_class,
-                               ctx.lanes, ctx.aadt, ctx.gmax, mode, ctx.params, strict=strict)
-        if not leg:
+    rc = [tuple(int(round(float(v))) for v in ll_to_rc(q[0], q[1], ctx.bounds, ctx.gs)) for q in ends]
+    g = _road_graph(ctx)
+    if "road_nodes" not in ctx.data:
+        ll = ctx.utm.to_latlng(g.xy)
+        ctx.data["road_nodes"] = Roads.from_graph(g, np.column_stack(ll_to_rc(ll[:, 0], ll[:, 1], ctx.bounds, ctx.gs)))
+    roads = ctx.data["road_nodes"]
+    out = []
+    for a, b in zip(rc, rc[1:]):
+        p = plan_corridor(ctx.risk_layers, ctx.weights, a, b, cy, cx, ctx.road_class,
+                          ctx.lanes, ctx.aadt, ctx.gmax, mode, ctx.params, roads)
+        if p is None:
             return None
-        ll = [list(map(float, rc_to_ll(y, x, ctx.bounds, ctx.gs))) for y, x in leg]
-        ll[0], ll[-1] = list(a), list(b)
-        path += ll if not path else ll[1:]
-    new, road, on_road, blocked = cost_rasters(ctx.risk_layers, ctx.weights, ctx.road_class, ctx.lanes, ctx.params)
-    if mode == "greenfield":
-        on_road = np.zeros_like(on_road)
-    fieldc = alignment.CostField(new, road, on_road, blocked, ctx.layers["elevation"], ctx.bounds, ctx.utm,
-                                 ctx.gmax, voc_km(ctx.road_class, ctx.aadt) * ctx.params.user_cost,
-                                 U.TUNNEL_KM * ctx.lanes / 2 * ctx.params.tunnel, cell, strict)
-    return alignment.design(path, ctx.data["vectors"]["roads"], ctx.utm, ctx.std, ctx.V, fieldc, cell,
-                            waypoints_ll=ends[1:-1], snap=mode == "brownfield")
+        out.append(p)
+    return out
 
 
-def _nearest_road_distance(ctx, xy):
-    from scipy.spatial import cKDTree
-    if "road_tree" not in ctx.data:
-        pts = [resample(ctx.utm.to_xy(r["coords"]), 15) for r in ctx.data["vectors"]["roads"]
-               if not r["highway"].endswith("_link") and len(r["coords"]) > 1]
-        ctx.data["road_tree"] = cKDTree(np.vstack(pts)) if pts else None
-    t = ctx.data["road_tree"]
-    return np.full(len(xy), np.inf) if t is None else t.query(xy)[0]
+def _corridor_design(ctx, ends, plans):
+    """Koridor planlarından yatay eksen. ends: uç ve durakların kesin [lat, lng] konumları."""
+    cell = math.sqrt(math.prod(cell_size_m(ctx.bounds, ctx.gs)))
+    parts, field = [], None
+    for plan in plans:
+        for road, rc in plan.parts:
+            la, ln = rc_to_ll(rc[:, 0], rc[:, 1], ctx.bounds, ctx.gs)
+            parts.append((road, ctx.utm.to_xy(np.column_stack([la, ln]))))
+        field = plan.field if field is None else np.minimum(field, plan.field)
+    fc = alignment.CostField(field, ctx.bounds, ctx.utm, voc_km(ctx.road_class, ctx.aadt) * ctx.params.user_cost, cell)
+    xy = ctx.utm.to_xy(ends)
+    return alignment.design(parts, xy[0], xy[-1], ctx.utm, ctx.std, ctx.V, fc, cell)
+
+
+def _road_graph(ctx):
+    if "road_graph" not in ctx.data:
+        ctx.data["road_graph"] = RoadGraph(ctx.data["vectors"]["roads"], ctx.utm)
+    return ctx.data["road_graph"]
 
 
 def _terrain_grade(sta, ground, step=50.0):
@@ -285,7 +290,9 @@ def _evaluate(ctx, al, mode):
     xy, sta = al["xy"], al["sta"]
     ll = ctx.utm.to_latlng(xy)
     ground = ctx.data["dem"].sample(ll[:, 0], ll[:, 1])
-    on_road = _nearest_road_distance(ctx, xy) < 30.0
+    rd, rsig = _road_graph(ctx).distance(xy)
+    # Yalnız gerçekten izlenen yol "mevcut" sayılır; üstünden/altından geçilen yol değil.
+    on_road = (rd < 22.0) & (al["follow"] if al.get("follow") is not None else True)
     # Tek noktalık kesişimler "mevcut yol" sayılmaz
     on_road = gaussian_filter1d(on_road.astype(float), max(1.0, 60 / max(sta[-1] / len(sta), 1))) > 0.6
     ds = max(sta[-1] / len(sta), 1.0)
@@ -310,14 +317,24 @@ def _evaluate(ctx, al, mode):
     clear[ex_t | ex_b] = np.nan
     kc, ks = vprofile.required_k(ctx.V, ctx.std)
     W = ctx.std["platform_width"]
-    road, info = vprofile.optimize(sta, ground, W, ctx.lanes, ctx.gmax, kc, ks, on_road, clear, ex_t | ex_b)
-    items, culverts, tun, bri = st.detect(sta, ground, road, lake, cross, ex_t, ex_b, ctx.lanes)
+    for _ in range(3):
+        road, info = vprofile.optimize(sta, ground, W, ctx.lanes, ctx.gmax, kc, ks, on_road, clear, ex_t | ex_b,
+                                       voc=voc_km(ctx.road_class, ctx.aadt) * ctx.params.user_cost)
+        # Kırmızı kot mevcut yoldan 12 m'den fazla ayrılıyorsa o kesim artık mevcut yol değil, yeni
+        # inşaattır (tünel/viyadük olabilir). Yeniden sınıflandırılıp profil tekrar çözülür.
+        off = on_road & (np.abs(road - ground) > 12.0) & ~(ex_t | ex_b)
+        if (off * np.gradient(sta)).sum() < 60:
+            break
+        on_road = on_road & ~(gaussian_filter1d(off.astype(float), max(1.0, 80 / ds)) > 0.05)
+    items, culverts, tun, bri = st.detect(sta, ground, road, lake, cross, ex_t, ex_b, ctx.lanes,
+                                         info["tunnel"], on_road)
 
     def locate(s):
         return (round(float(np.interp(s, sta, ll[:, 0])), 6), round(float(np.interp(s, sta, ll[:, 1])), 6))
     st.finalize(items, locate)
     # Mevcut yolda platform zaten kurulu; yalnız genişletme ve düzeltme hacmi oluşur.
-    share = np.where(on_road, np.clip((W - 9) / W, 0.25, 1.0), 1.0)
+    up = np.where(on_road, upgrade_share(rsig), 1.0)
+    share = np.where(on_road, 0.5 * up, 1.0)
     cut, fill, mass = vprofile.earthwork(sta, ground, road, W, tun | bri, share)
     va = vprofile.report(sta, ground, road, info, W, ctx.gmax, kc, ks, cut, fill)
     ha = alignment.report(al, ctx.V, ctx.std, ctx.road_class)
@@ -328,6 +345,7 @@ def _evaluate(ctx, al, mode):
     # İstinat: yamaç eğimi %35'i aşan açık kesimde şev oturmaz
     terr = S["slope"] * 0.45
     wall = float((np.clip(terr - 0.35, 0, 0.3)[1:] * W * seg * ~(tun | bri)[1:]).sum())
+    up_km = float((up[1:] * seg)[on_road[1:]].sum()) / 1000
     junctions = st.road_crossings(xy, vec["roads"], ctx.utm, on_road)
     major = [j for j in junctions if j["signal"] >= 0.65]
     jd = junctions_mod.design(major, sta, ll, ctx.V, ctx.road_class, ctx.aadt, items, S["settlement"],
@@ -335,7 +353,7 @@ def _evaluate(ctx, al, mode):
     settle_off = S["settlement"][~on_road]
     q = costing.quantities(round(km, 3), round(on_km, 3), ctx.lanes, round(W, 2), cut, fill, items,
                            len(culverts), float(settle_off.mean()) if len(settle_off) else 0.0, wall,
-                           len(major), ctx.road_class, sum(d["cost_million_tl"] for d in jd))
+                           len(major), ctx.road_class, sum(d["cost_million_tl"] for d in jd), round(up_km, 3))
     cost = costing.cost(q)
     g = np.gradient(road, sta) * 100
     V = {k: sample_grid(ctx.risk_layers[k], ll[:, 0], ll[:, 1], ctx.bounds) for k in RISK_KEYS}
@@ -350,6 +368,7 @@ def _evaluate(ctx, al, mode):
         "distance_km": round(km, 2), "max_slope_pct": round(va["max_grade_pct"], 1),
         "avg_grade_pct": round(float(np.sum(np.abs(dz)) / sta[-1] * 100), 2),
         "terrain_max_slope_pct": round(_terrain_grade(sta, ground), 1),
+        "tunnel_max_grade_pct": va["tunnel_max_grade_pct"], "existing_min_radius": ha["existing_min_radius"],
         "risk_score": risk, "cost_million_tl": cost["grand_total"],
         "elevation_profile": [round(float(v), 1) for v in np.interp(np.linspace(0, sta[-1], 120), sta, ground)],
         "dist_profile": [round(float(v), 2) for v in np.linspace(0, km, 120)],
@@ -363,8 +382,10 @@ def _evaluate(ctx, al, mode):
         "structure_km": q["tunnel_km"] + q["bridge_km"], "safety_score": 100 - safety["risk_score"],
         "geometry_violations": len(ha["feasibility"]["violations"]) + len(va["feasibility"]["violations"]),
     }
+    route["grade_excess_mean"] = float(np.sum(np.maximum(np.abs(dz) / seg - 0.03, 0) * seg) / sta[-1])
     lcca = calculate_lcca(route, aadt=ctx.aadt, road_class=ctx.road_class, lanes=ctx.lanes)
-    route["total_npv_million_tl"] = lcca["total_npv_million_tl"]
+    route.update(total_npv_million_tl=lcca["total_npv_million_tl"], agency_npv_million_tl=lcca["npv_million_tl"],
+                 user_npv_million_tl=lcca["user_cost_npv_million_tl"])
     return {"mode": mode, "al": al, "ll": ll, "sta": sta, "ground": ground, "road": road, "grade": g,
             "S": S, "comb": comb, "on_road": on_road, "tun": tun, "bri": bri, "route": route, "cost": cost,
             "lcca": lcca, "ha": ha, "va": va, "structures": items, "culverts": culverts, "mass": mass,
@@ -436,7 +457,7 @@ def _elevation_profile(ev, n=600):
     kind = np.where(ev["tun"][near], "tunnel", np.where(ev["bri"][near], "bridge", ""))
     return [{"km": round(float(t[i]) / 1000, 3), "elev": round(float(e[i]), 1), "road_elev": round(float(z[i]), 1),
              "grade": round(float(g[i]), 2), "lat": round(float(la[i]), 6), "lng": round(float(ln[i]), 6),
-             "structure": str(kind[i]), "mass": round(float(m[i]))} for i in range(len(t))]
+             "structure": str(kind[i]), "existing": bool(ev["on_road"][near[i]]), "mass": round(float(m[i]))} for i in range(len(t))]
 
 
 def _legs(ctx, ev):
@@ -453,7 +474,7 @@ def _legs(ctx, ev):
             for a, b in zip(cuts, cuts[1:]) if b > a]
 
 
-def _assemble(ctx, ev, alt, strategy, cb):
+def _assemble(ctx, ev, alts, strategy, cb):
     route, sta, ll = ev["route"], ev["sta"], ev["ll"]
     route["segments_coords"] = _legs(ctx, ev)
     route["lanes"] = [ctx.lanes] * len(route["segments_coords"])
@@ -518,7 +539,7 @@ def _assemble(ctx, ev, alt, strategy, cb):
     xai = explain_route_selection(route, ctx.layers, ctx.weights, ctx.data["data_sources"], season,
                                   confidence_score=ctx.data["data_confidence"])
     del route["cost_data"]
-    xai["insights"] = _insights(ctx, ev, alt, strategy)
+    xai["insights"] = _insights(ctx, ev, alts, strategy)
 
     elev_grid, heat, path3d = _grids(ctx, ev)
     cf = ev["va"]["cut_fill"]
@@ -547,24 +568,26 @@ def _assemble(ctx, ev, alt, strategy, cb):
         "engineering_decisions": [], "strategy": strategy, "strategy_text": get_strategy_description(strategy),
         "strategy_mode": ev["mode"], "horizontal_alignment": ev["ha"], "vertical_alignment": ev["va"],
         "quality_gate": qg, "elevation_profile": prof,
-        "alternative": None if alt is None else {
-            "mode": alt["mode"], "coords": alt["route"]["coords"], "distance_km": alt["route"]["distance_km"],
-            "cost_million_tl": alt["route"]["cost_million_tl"], "risk_score": alt["route"]["risk_score"],
-            "max_slope_pct": alt["route"]["max_slope_pct"],
-            "total_npv_million_tl": alt["route"]["total_npv_million_tl"]},
+        "alternatives": [{
+            "mode": a["mode"], "label": MODE_LABELS[a["mode"]], "coords": a["route"]["coords"],
+            **{k: a["route"][k] for k in ("distance_km", "cost_million_tl", "risk_score", "max_slope_pct",
+                                          "road_usage_ratio", "structure_km", "total_npv_million_tl")}} for a in alts],
+        "mode_label": MODE_LABELS[ev["mode"]],
+        "road_spans": [[int(a), int(b)] for a, b in st.runs(ev["on_road"])],
     }
     return to_json(result)
 
 
-def _insights(ctx, ev, alt, strategy):
+def _insights(ctx, ev, alts, strategy):
     """Sağdaki "motor kararları" kartı için kısa, bu analize özgü cümleler."""
     r = ev["route"]
     out = [("info", f"{ctx.gs}×{ctx.gs} hücrelik arazi modeli kuruldu; veri güven puanı %{ctx.data['data_confidence']}.")]
-    label = {"brownfield": "Mevcut koridor", "greenfield": "Yeni güzergâh", "manual": "Elle düzenlenen güzergâh"}
-    if alt is not None and strategy:
-        d = alt["route"]["cost_million_tl"] - r["cost_million_tl"]
-        out.append(("success", f"{label[ev['mode']]} seçildi. Diğer seçenek {alt['route']['distance_km']} km ve "
-                    f"{abs(d):.0f} M₺ daha {'pahalı' if d > 0 else 'ucuz'}."))
+    if alts and strategy:
+        out += [("success", x) for x in strategy["reasoning"][:2]]
+        for a in alts:
+            d = a["route"]["cost_million_tl"] - r["cost_million_tl"]
+            out.append(("info", f"{MODE_LABELS[a['mode']]}: {a['route']['distance_km']} km, "
+                        f"{abs(d):.0f} M₺ daha {'pahalı' if d > 0 else 'ucuz'}."))
     out += [("info", a + ".") for a in ctx.assumptions]
     out.append(("success" if not ev["va"]["feasibility"]["violations"] else "warn",
                 f"Arazide %{r['terrain_max_slope_pct']} olan eğim, tasarımla %{r['max_slope_pct']}'e indirildi "
@@ -602,6 +625,15 @@ def to_json(o):
     return o
 
 
+def _choose(ctx, evs):
+    """Çok kriterli karşılaştırma. Döner: (seçilen, diğerleri, karar raporu)"""
+    if len(evs) == 1:
+        return next(iter(evs.values())), [], None
+    strategy = rank_strategies({m: e["route"] for m, e in evs.items()}, ctx.params.user_cost)
+    best = evs[strategy["recommended_mode"]]
+    return best, [evs[m] for m in strategy["order"][1:]], strategy
+
+
 # ── Genel arayüz ─────────────────────────────────────────────────────────
 
 def analyze(start, end, waypoints=None, season="auto", profile="balanced", road_class="auto", lanes=None,
@@ -613,39 +645,33 @@ def analyze(start, end, waypoints=None, season="auto", profile="balanced", road_
     ends = [_snap_endpoint(ctx, p) if i in (0, len(ctx.waypoints) + 1) else [p["lat"], p["lng"]]
             for i, p in enumerate([ctx.start, *ctx.waypoints, ctx.end])]
     evs = {}
-    for mode, pct, txt in (("brownfield", 45, "🛣️ Mevcut yolları kullanan koridor aranıyor..."),
-                           ("greenfield", 60, "🌄 Yeni güzergâh koridoru aranıyor...")):
-        cb(txt, pct)
-        al = _corridor_design(ctx, mode, ends)
-        if al is not None:
-            cb("📏 Yatay ve düşey geometri tasarlanıyor...", pct + 8)
-            ev = _evaluate(ctx, al, mode)
-            # Yapı oranı yüksekse hat fazla dik araziye girmiştir: tırmanışı uzatarak yükselen
-            # koridoru da tasarla ve yaşam döngüsü maliyeti düşük olanı seç.
-            r = ev["route"]
-            if r["structure_km"] > max(0.6, 0.07 * r["distance_km"]) or ev["va"]["feasibility"]["violations"]:
-                cb("⛰️ Daha uzun ama daha yumuşak tırmanış deneniyor...", None)
-                al2 = _corridor_design(ctx, mode, ends, strict=True)
-                if al2 is not None:
-                    e2 = _evaluate(ctx, al2, mode)
-                    key = lambda e: (len(e["va"]["feasibility"]["violations"]), e["route"]["total_npv_million_tl"])
-                    ev = min(ev, e2, key=key)
-            evs[mode] = ev
+    cb("🛣️ Mevcut yola bağlanan, karma ve yeni güzergâhlar aranıyor...", 38)
+    _road_graph(ctx)
+    modes = ("existing", "brownfield", "greenfield")
+    # Aramalar GIL'i bırakır; üç seçenek aynı anda hesaplanır.
+    with ThreadPoolExecutor(3) as ex:
+        found = list(ex.map(lambda m: _plans(ctx, m, ends), modes))
+    for mode, plans, pct in zip(modes, found, (60, 67, 74)):
+        if plans:
+            cb(f"📏 {MODE_LABELS[mode]}: yatay ve düşey geometri tasarlanıyor...", pct)
+            evs[mode] = _evaluate(ctx, _corridor_design(ctx, ends, plans), mode)
     if not evs:
         raise AnalysisError("Bu iki nokta arasında geçilebilir koridor bulunamadı. Uçlardan biri su veya "
                             "yasak bölgeyle çevrili olabilir; noktayı kaydırıp tekrar deneyin.")
-    strategy = None
-    if len(evs) == 2:
-        strategy = evaluate_strategies(evs["greenfield"]["route"], evs["brownfield"]["route"], ctx.layers,
-                                       ctx.road_class)
-        best = evs.pop(strategy["recommended_mode"])
-        alt = next(iter(evs.values()))
-    else:
-        best, alt = next(iter(evs.values())), None
-    _LAST["ctx"] = ctx
-    out = _assemble(ctx, best, alt, strategy, cb)
+    best, alts, strategy = _choose(ctx, evs)
+    _LAST.update(ctx=ctx, evs=evs, strategy=strategy)
+    out = _assemble(ctx, best, alts, strategy, cb)
     cb("✅ Analiz tamamlandı", 100)
     return out
+
+
+def select_alternative(mode, progress=None):
+    """Son analizin hesaplanmış başka bir seçeneğini asıl güzergâh yapar (veri indirilmez)."""
+    ctx, evs = _LAST["ctx"], _LAST["evs"]
+    if ctx is None or mode not in evs:
+        raise AnalysisError("Bu seçenek artık bellekte değil; analizi yeniden çalıştırın.")
+    return _assemble(ctx, evs[mode], [e for m, e in evs.items() if m != mode], _LAST["strategy"],
+                     progress or (lambda *a: None))
 
 
 def reevaluate(coords, progress=None):
@@ -666,9 +692,15 @@ def reevaluate(coords, progress=None):
     cb("📏 Düzenlenen güzergâh yeniden tasarlanıyor...", 40)
     xy = ctx.utm.to_xy(pts)
     from engine.geo import rdp
-    P = alignment.make_feasible(xy[rdp(xy, 12.0)], ctx.V, ctx.std)
-    al = alignment.build(P, ctx.V, ctx.std, ctx.utm, max(8.0, float(stations(P)[-1]) / 6000))
+    # Hattın mevcut yolu izleyen kesimlerinde yolun kendi virajları korunur.
+    on = _road_graph(ctx).distance(xy)[0] < 10.0
+    on = gaussian_filter1d(on.astype(float), 3.0, mode="nearest") > 0.8
+    on[[0, -1]] = False
+    fine = rdp(xy, 3.0)
+    idx = np.union1d(rdp(xy, 12.0), fine[on[fine]])
+    P, ex = alignment.make_feasible(xy[idx], ctx.V, ctx.std, ex=on[idx])
+    al = alignment.build(P, ctx.V, ctx.std, ctx.utm, max(8.0, float(stations(P)[-1]) / 6000), ex)
     ev = _evaluate(ctx, al, "manual")
-    out = _assemble(ctx, ev, None, None, cb)
+    out = _assemble(ctx, ev, [], None, cb)
     cb("✅ Güzergâh güncellendi", 100)
     return out

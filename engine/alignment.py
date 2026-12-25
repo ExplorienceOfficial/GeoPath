@@ -20,6 +20,7 @@ from engine import kgm_standards as K
 from engine.geo import fmt_station, rdp, resample, sample_grid, stations
 
 MIN_SPIRAL = 30.0
+EXISTING_RMIN = 15.0       # mevcut yolda korunan en dar kurp (m); altı ızgara gürültüsüdür
 
 
 # ── 1. Yol eksenine oturtma ──────────────────────────────────────────────
@@ -48,28 +49,17 @@ def snap_to_roads(xy, roads, utm, max_dist, spacing=12.0):
 # ── 2. Maliyet yüzeyi (PI iyileştirme için) ──────────────────────────────
 
 class CostField:
-    """Yol bulucunun maliyet modelini sürekli koordinatlarda değerlendirir."""
+    """Yol bulucunun planlanan kota göre maliyet alanını sürekli koordinatlarda okur."""
 
-    def __init__(self, new, road, on_road, blocked, elev, bounds, utm, gmax, voc, tunnel, cell,
-                 strict=False):
-        from scipy.ndimage import gaussian_filter
-        self.c = np.where(on_road, np.minimum(road, new), new) + 5000.0 * blocked
-        self.elev = gaussian_filter(elev, 60 / cell)
-        self.b, self.utm, self.gmax, self.voc, self.tunnel, self.cell = \
-            bounds, utm, gmax, voc, (1e9 if strict else tunnel), cell
-        self.kx = 3.0 if strict else 1.0
+    def __init__(self, field, bounds, utm, voc, cell):
+        self.c, self.b, self.utm, self.voc, self.cell = field, bounds, utm, voc, cell
 
     def line(self, xy):
         p = resample(np.asarray(xy, float), 0.8 * self.cell)
         ll = self.utm.to_latlng(p)
         c = sample_grid(self.c, ll[:, 0], ll[:, 1], self.b, order=0)
-        z = sample_grid(self.elev, ll[:, 0], ll[:, 1], self.b)
-        L = np.hypot(*np.diff(p, axis=0).T) + 1e-9
-        g = np.abs(np.diff(z)) / L
-        r = np.maximum(0, g - self.gmax) / self.gmax
-        extra = np.minimum(self.kx * (40 * r + 80 * r * r), self.tunnel)
-        v = self.voc * (1 + 8 * np.clip(np.minimum(g, self.gmax) - 0.03, 0, None))
-        return float(np.sum(((c[1:] + c[:-1]) / 2 + extra + v) * L) / 1000)
+        L = np.hypot(*np.diff(p, axis=0).T)
+        return float(np.sum(((c[1:] + c[:-1]) / 2 + self.voc) * L) / 1000)
 
 
 def _deflection(a, b, c):
@@ -178,6 +168,14 @@ def _max_radius_for(T, V, delta, R_hi):
 MIN_DEFLECTION = math.radians(0.5)
 
 
+def _rmin(std, ex, n):
+    """PI başına mutlak asgari yarıçap: mevcut yolda yolun kendi kurbu korunur."""
+    r = np.full(n, float(std["min_curve_radius_min"]))
+    if ex is not None:
+        r[np.asarray(ex, bool)] = EXISTING_RMIN
+    return r
+
+
 def fit_radii(P, V, std):
     """Her iç PI için komşu teğetlere sığan yarıçap. Döner: (yarıçaplar, sapmalar)"""
     n, V = len(P), float(V)
@@ -202,17 +200,18 @@ def fit_radii(P, V, std):
     return R, dl
 
 
-def _merge_options(P, i):
+def _merge_options(P, i, ex):
     """Sığmayan PI için geometri alternatifleri."""
     n = len(P)
-    yield np.delete(P, i, axis=0)
+    yield np.delete(P, i, axis=0), np.delete(ex, i)
     for a, b in ((i - 1, i), (i, i + 1)):
         if a < 1 or b > n - 2:
             continue
-        base = np.delete(P, b, axis=0)
+        base, e = np.delete(P, b, axis=0), np.delete(ex, b)
+        e[a] = ex[a] and ex[b]
         mid = base.copy()
         mid[a] = (P[a] + P[b]) / 2
-        yield mid
+        yield mid, e
         u, v = P[a] - P[a - 1], P[b + 1] - P[b]
         den = u[0] * v[1] - u[1] * v[0]
         if abs(den) > 1e-6 * math.hypot(*u) * math.hypot(*v):
@@ -223,42 +222,50 @@ def _merge_options(P, i):
                     3 * math.hypot(*(P[a] - P[b])) + 200:
                 x = base.copy()
                 x[a] = X
-                yield x
+                yield x, e
 
 
-def make_feasible(P, V, std, field=None):
+def make_feasible(P, V, std, field=None, ex=None):
     """
     Bütün kurplar mutlak asgari yarıçapı sağlayana dek PI'ları birleştirir/siler.
     Seçenekler arasından en düşük maliyetli olan alınır.
     """
     P = np.asarray(P, float)
-    Rmin = std["min_curve_radius_min"]
+    keep = ex is not None
+    ex = np.zeros(len(P), bool) if ex is None else np.asarray(ex, bool)
     cost = field.line if field else (lambda q: float(stations(q)[-1]) / 1000)
     while len(P) > 3:
         R, dl = fit_radii(P, V, std)
-        short = [(R[i] / Rmin, i) for i in range(1, len(P) - 1)
-                 if abs(dl[i]) >= MIN_DEFLECTION and R[i] < Rmin * 0.999]
+        Rmin = _rmin(std, ex, len(P))
+        short = [(R[i] / Rmin[i], i) for i in range(1, len(P) - 1)
+                 if abs(dl[i]) >= MIN_DEFLECTION and R[i] < Rmin[i] * 0.999]
         if not short:
             break
         _, i = min(short)
 
-        def score(q):
+        # Yalnız komşuluk değişir; uzun hatta bütün ekseni her seçenekte yeniden puanlamak gereksizdir.
+        a, b = max(0, i - 6), min(len(P), i + 7)
+
+        def score(o):
+            q, e = o
             r, d = fit_radii(q, V, std)
-            miss = sum(max(0.0, 1 - r[j] / Rmin) for j in range(1, len(q) - 1)
+            rm = _rmin(std, e, len(q))
+            miss = sum(max(0.0, 1 - r[j] / rm[j]) for j in range(1, len(q) - 1)
                        if abs(d[j]) >= MIN_DEFLECTION)
             return cost(q) + 25.0 * miss
-        P = min(_merge_options(P, i), key=score)
-    return P
+        q, e = min(_merge_options(P[a:b], i - a, ex[a:b]), key=score)
+        P, ex = np.vstack([P[:a], q, P[b:]]), np.concatenate([ex[:a], e, ex[b:]])
+    return (P, ex) if keep else P
 
 
-def polish(P, V, std, field, sweeps=(1.5, 0.7)):
+def polish(P, V, std, field, sweeps=(1.5, 0.7), ex=None):
     """
     Uygulanabilir geometri üzerinde son iyileştirme: bütün iç PI'lar (yol üzerindekiler dahil)
     maliyeti düşüren yönde kayar; asgari yarıçapı bozan hareketler reddedilir.
     """
     P = np.asarray(P, float).copy()
-    Rmin = std["min_curve_radius_min"]
     n = len(P)
+    Rmin = _rmin(std, ex, n)
     if n < 3:
         return P
 
@@ -266,9 +273,11 @@ def polish(P, V, std, field, sweeps=(1.5, 0.7)):
         a, b = max(0, i - 3), min(n, i + 4)
         r, d = fit_radii(Q[a:b], V, std)
         lo, hi = (1 if a == 0 else 2), (b - a - 1 if b == n else b - a - 2)
-        return all(abs(d[j]) < MIN_DEFLECTION or r[j] >= Rmin for j in range(lo, hi))
+        return all(abs(d[j]) < MIN_DEFLECTION or r[j] >= Rmin[a + j] for j in range(lo, hi))
     for step in sweeps:
         for i in range(1, n - 1):
+            if ex is not None and ex[i]:
+                continue
             base = field.line(P[i - 1:i + 2])
             best, bp = base * 0.995, None
             for k in range(8):
@@ -317,7 +326,7 @@ def _superelevation(V, R):
     return max(0.025, min(0.08, e))
 
 
-def _curve_record(R, Ls, Lc, delta, sgn, V, std):
+def _curve_record(R, Ls, Lc, delta, sgn, V, std, existing=False):
     ew = math.degrees(delta)
     clear = std["lane_width"] / 2 + std["shoulder_width"] + 2.0   # iç kenarda engelsiz mesafe
     S_av = R / 28.65 * math.degrees(math.acos(max(-1.0, 1 - clear / R)))
@@ -337,11 +346,12 @@ def _curve_record(R, Ls, Lc, delta, sgn, V, std):
         "delta_deg": round(ew, 2), "delta_dir": "L" if sgn > 0 else "R",
         "ssd_required": round(S_req), "ssd_available": round(S_av, 1), "ssd_ok": S_av >= S_req,
         "R_min_kgm": std["min_curve_radius"], "safe_speed_kmh": int(min(V, safe_v) // 5 * 5),
-        "feasible": R >= std["min_curve_radius_min"] * 0.995,
+        "existing": bool(existing),
+        "feasible": existing or R >= std["min_curve_radius_min"] * 0.995,
     }
 
 
-def build(P, V, std, utm, step=10.0):
+def build(P, V, std, utm, step=10.0, ex=None):
     """PI'lardan istasyonlanmış eksen. Döner: dict (xy, sta, kappa, elements, curves, …)"""
     P, V = np.asarray(P, float), float(V)
     R, dl = fit_radii(P, V, std)
@@ -386,7 +396,7 @@ def build(P, V, std, utm, step=10.0):
         q = q + np.linspace(0, 1, len(q))[:, None] * (ST - q[-1])   # seri kesme hatası (mm)
         pts.append(q[1:])
         kap.append(k[1:])
-        rec = _curve_record(r, Ls, Lc, dlt, sgn, V, std)
+        rec = _curve_record(r, Ls, Lc, dlt, sgn, V, std, ex is not None and ex[i])
         s_mid = sta + L / 2
         rec.update(station_m=round(s_mid, 1), station_km=fmt_station(s_mid),
                    start_m=round(sta, 1), end_m=round(sta + L, 1))
@@ -418,7 +428,15 @@ def build(P, V, std, utm, step=10.0):
         keep[np.flatnonzero(keep)[-2]] = False
     keep[0] = True
     xy, kappa = xy[keep], kappa[keep]
-    return {"xy": xy, "sta": stations(xy), "kappa": kappa, "elements": elements,
+    follow = None
+    if ex is not None:                               # iki ucu da mevcut yolda olan kesimler
+        follow = np.zeros(len(xy), bool)
+        at = [int(np.argmin(np.hypot(*(xy - p).T))) for p in P]
+        e = np.asarray(ex, bool)
+        for i in range(len(P) - 1):
+            if e[i] and e[i + 1] and at[i + 1] > at[i]:
+                follow[at[i]:at[i + 1] + 1] = True
+    return {"follow": follow, "xy": xy, "sta": stations(xy), "kappa": kappa, "elements": elements,
             "curves": curves, "pis": P}
 
 
@@ -433,7 +451,15 @@ def check(al, V, std):
                     "station": c.get("station_km", ""), "station_m": c.get("station_m", 0),
                     "lat": c.get("lat", 0), "lng": c.get("lng", 0), "title": title, "detail": detail})
     cs = al["curves"]
+    tight = [c for c in cs if c["existing"] and c["R"] < std["min_curve_radius_min"] * 0.995]
+    if tight:
+        t = min(tight, key=lambda c: c["R"])
+        add(warn, "HC-EXIST", t, f"Mevcut yolda {len(tight)} dar kurp korundu",
+            f"En darı R={t['R']:.0f} m; yerel hız {t['safe_speed_kmh']} km/sa ile sınırlanmalı. "
+            "Yolun kendi geometrisi olduğu için yeniden yapım maliyetine katılmadı.")
     for i, c in enumerate(cs, 1):
+        if c["existing"]:
+            continue
         if not c["feasible"]:
             add(viol, f"HC-{i:03d}", c, f"Kurp #{i}: R={c['R']:.0f} m < {std['min_curve_radius_min']} m",
                 f"Sapma {c['delta_deg']:.0f}°. Yerel hız {c['safe_speed_kmh']} km/sa ile sınırlanmalı "
@@ -460,7 +486,8 @@ def report(al, V, std, road_class):
     viol, warn = check(al, V, std)
     L = float(al["sta"][-1])
     cs = al["curves"]
-    rmin = min((c["R"] for c in cs), default=None)
+    rmin = min((c["R"] for c in cs if not c["existing"]), default=None)
+    rex = min((c["R"] for c in cs if c["existing"]), default=None)
     dmax = max((c["delta_deg"] for c in cs), default=0)
     parts = [f"Toplam uzunluk: {L / 1000:.2f} km", f"{len(cs)} kurp, {len(al['elements'])} eleman"]
     if rmin:
@@ -470,45 +497,66 @@ def report(al, V, std, road_class):
         "total_length_m": round(L, 1), "total_length_km": round(L / 1000, 2),
         "element_count": len(al["elements"]), "curve_count": len(cs),
         "tangent_count": sum(e["type"] == "tangent" for e in al["elements"]),
-        "elements": al["elements"], "curves": cs, "min_radius": rmin,
+        "elements": al["elements"], "curves": cs, "min_radius": rmin, "existing_min_radius": rex,
         "max_deflection": round(dmax, 1), "design_speed": V, "road_class": road_class,
         "feasibility": {"compliant": not viol, "violations": viol, "warnings": warn},
         "summary": " | ".join(parts),
     }
 
 
-def design(path_ll, roads, utm, std, V, field, cell, waypoints_ll=(), snap=True):
+def _pis(parts, cell):
     """
-    Uçtan uca yatay tasarım.
-    path_ll: ızgara yolunun [[lat, lng]…] noktaları; uçlar kesin konumlardır.
+    Koridor parçalarından some noktaları (PI). Mevcut yol parçasında PI'lar yolun kendi
+    ekseninden alınır (3 m sapma); yeni parçada ızgara merdiveni yumuşatılıp seyreltilir.
+    Döner: (PI'lar, mevcut_yol_mu)
     """
-    xy = utm.to_xy(path_ll)
-    on = np.zeros(len(xy), bool)
-    if snap:
-        ends = xy[[0, -1]].copy()
-        xy, on = snap_to_roads(xy, roads, utm, 1.3 * cell)
-        xy[[0, -1]] = ends
-    # Ardışık çakışan/geri dönen noktaları at (paralel şerit arası sıçramalar)
-    keep = [0]
-    for i in range(1, len(xy)):
-        if math.hypot(*(xy[i] - xy[keep[-1]])) > 0.5 * cell or i == len(xy) - 1:
-            keep.append(i)
-    xy, on = xy[keep], on[keep]
-    if len(xy) > 6:
-        sm = xy.copy()
-        sm[1:-1] = 0.25 * xy[:-2] + 0.5 * xy[1:-1] + 0.25 * xy[2:]
-        xy = np.where(on[:, None], 0.6 * xy + 0.4 * sm, sm)
-        xy[0], xy[-1] = utm.to_xy([path_ll[0]])[0], utm.to_xy([path_ll[-1]])[0]
-    eps = max(12.0, 0.35 * cell) if on.mean() > 0.5 else max(25.0, 0.8 * cell)
-    idx = rdp(xy, eps)
-    P, locked = xy[idx], list(on[idx])
-    locked[0] = locked[-1] = True
-    if field is not None:
-        P, locked = refine_pis(P, locked, field)
-    P = make_feasible(P, V, std, field)
-    if field is not None:
-        P = make_feasible(polish(P, V, std, field), V, std, field)
-    step = max(8.0, float(stations(P)[-1]) / 6000)
-    al = build(P, V, std, utm, step)
-    al["snapped_ratio"] = float(on.mean())
+    P, ex = [], []
+    for k, (road, q) in enumerate(parts):
+        if road:
+            if len(q) < 2:
+                continue
+            q = q[rdp(q, 3.0)]
+        else:
+            # Bağlantı yolu, izlenen yolun uç düğümünde başlar ve biter.
+            if k > 0:
+                q = np.vstack([parts[k - 1][1][-1], q[1:]])
+            if k < len(parts) - 1:
+                q = np.vstack([q[:-1], parts[k + 1][1][0]])
+            if len(q) > 6:
+                sm = q.copy()
+                sm[1:-1] = 0.25 * q[:-2] + 0.5 * q[1:-1] + 0.25 * q[2:]
+                q = sm
+            if len(q) > 2:
+                q = q[rdp(q, max(25.0, 0.8 * cell))]
+        for p in q:
+            if P and math.hypot(*(p - P[-1])) < (4.0 if road else 0.5 * cell):
+                if road:
+                    P[-1], ex[-1] = p, True
+                continue
+            P.append(p)
+            ex.append(road)
+    return np.array(P, float).reshape(-1, 2), np.array(ex, bool)
+
+
+def design(parts, start, end, utm, std, V, field, cell):
+    """
+    Uçtan uca yatay tasarım. parts: [(mevcut_yol_mu, (N, 2) UTM noktaları)];
+    start, end: kesin uç konumları (UTM).
+    """
+    P, ex = _pis(parts, cell)
+    # Izgara hücresinin merkezi yerine gerçek uç nokta: yakındaki PI'lar uca katılır.
+    far = (np.hypot(*(P - start).T) > 0.6 * cell) & (np.hypot(*(P - end).T) > 0.6 * cell)
+    if len(P):
+        P, ex = P[far], ex[far]
+    P = np.vstack([start, P, end])
+    ex = np.concatenate([[False], ex, [False]])
+    lock = list(ex)
+    lock[0] = lock[-1] = True
+    P, lock = refine_pis(P, lock, field)
+    ex = np.array(lock, bool)
+    ex[[0, -1]] = False
+    P, ex = make_feasible(P, V, std, field, ex)
+    P, ex = make_feasible(polish(P, V, std, field, ex=ex), V, std, field, ex)
+    al = build(P, V, std, utm, max(8.0, float(stations(P)[-1]) / 6000), ex)
+    al["snapped_ratio"] = float(ex.mean())
     return al

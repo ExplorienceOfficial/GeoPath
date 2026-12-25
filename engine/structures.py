@@ -23,24 +23,13 @@ BRIDGE_MONTHS_PER_KM, TUNNEL_MONTHS_PER_KM = 24, 30
 
 def _segments(items, utm):
     """[{coords}] → (M,4) parça dizisi ve her parçanın öğe indeksi"""
-    seg, own = [], []
-    for i, it in enumerate(items):
-        p = utm.to_xy(it["coords"])
-        if len(p) >= 2:
-            seg.append(np.hstack([p[:-1], p[1:]]))
-            own.append(np.full(len(p) - 1, i))
-    if not seg:
+    n = np.array([len(it["coords"]) for it in items], int)
+    if not len(n) or n.sum() < 2:
         return np.zeros((0, 4)), np.zeros(0, int)
-    return np.vstack(seg), np.concatenate(own)
-
-
-def _dedupe(cross, gap):
-    """Birbirine `gap` metreden yakın kesişimlerin ilkini tutar."""
-    out = []
-    for c in cross:
-        if not out or c[0] - out[-1][0] > gap:
-            out.append(c)
-    return out
+    p = utm.to_xy(np.concatenate([np.asarray(it["coords"], float).reshape(-1, 2) for it in items]))
+    own = np.repeat(np.arange(len(items)), n)
+    m = own[1:] == own[:-1]
+    return np.hstack([p[:-1], p[1:]])[m], own[1:][m]
 
 
 def water_crossings(xy, waterways, utm):
@@ -106,10 +95,13 @@ def _intervals(mask, sta, min_len, gap):
     return [(a, b) for a, b in out if b - a >= min_len]
 
 
-def detect(sta, ground, road, water_mask, crossings, ex_tunnel, ex_bridge, lanes):
+def detect(sta, ground, road, water_mask, crossings, ex_tunnel, ex_bridge, lanes, new_tunnel=None,
+           on_road=None):
     """
     Yapı listesi ve (tünel, köprü) nokta maskelerini üretir.
     water_mask: eksen noktasının göl/deniz üzerinde olup olmadığı
+    new_tunnel: düşey tasarımın tünel seçtiği noktalar; verilmezse yarma derinliğinden bulunur
+    on_road: mevcut yol üzerindeki noktalar; burada yeni tünel veya viyadük kurulmaz
     """
     h = road - ground
     items = []
@@ -133,12 +125,15 @@ def detect(sta, ground, road, water_mask, crossings, ex_tunnel, ex_bridge, lanes
     inside = lambda s, kinds=("tunnel", "bridge", "viaduct"): any(
         i["type"] in kinds and i["start_m"] - 25 <= s <= i["end_m"] + 25 for i in items)
 
-    for a, b in _intervals((h < -TUNNEL_H) & ~ex_tunnel, sta, 20, 200):
+    keep_road = np.zeros(len(sta), bool) if on_road is None else np.asarray(on_road, bool)
+    deep = (h < -TUNNEL_H) & ~keep_road if new_tunnel is None else np.asarray(new_tunnel, bool)
+    for a, b in _intervals(deep & ~ex_tunnel, sta, 20, 200 if new_tunnel is None else 60):
         i, j = np.searchsorted(sta, [a, b])
         j = min(j, len(sta) - 1)
-        while i > 0 and h[i - 1] < -PORTAL_H and not ex_tunnel[i - 1]:
+        # Düşey tasarım tüneli kendisi seçtiyse ağız yeri de onundur; yaklaşım yarması tünel değildir.
+        while new_tunnel is None and i > 0 and h[i - 1] < -PORTAL_H and not (ex_tunnel | keep_road)[i - 1]:
             i -= 1
-        while j < len(sta) - 1 and h[j + 1] < -PORTAL_H and not ex_tunnel[j + 1]:
+        while new_tunnel is None and j < len(sta) - 1 and h[j + 1] < -PORTAL_H and not (ex_tunnel | keep_road)[j + 1]:
             j += 1
         if sta[j] - sta[i] >= MIN_TUNNEL:
             add("tunnel", sta[i], sta[j],
@@ -146,7 +141,7 @@ def detect(sta, ground, road, water_mask, crossings, ex_tunnel, ex_bridge, lanes
     for a, b in _intervals(water_mask & ~ex_bridge & ~ex_tunnel, sta, 15, 80):
         if not inside((a + b) / 2):
             add("bridge", a - 10, b + 10, "Göl/deniz geçişi")
-    for a, b in _intervals((h > VIADUCT_H) & ~ex_bridge, sta, MIN_VIADUCT, 60):
+    for a, b in _intervals((h > VIADUCT_H) & ~ex_bridge & ~keep_road, sta, MIN_VIADUCT, 60):
         if not inside((a + b) / 2):
             i, j = np.searchsorted(sta, [a, b])
             add("viaduct", a, b, f"Vadi geçişi: kırmızı kot araziden en çok {h[i:j + 1].max():.0f} m yüksek")

@@ -1,18 +1,23 @@
 """
 GeoPath Engine — Düşey Tasarım (Kırmızı Kot Optimizasyonu)
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-Kırmızı kot, doğrusal programlama ile hesaplanır (SciPy/HiGHS):
+İki aşamalıdır:
 
-  en aza indir   Σ wᵢ·|zᵢ − zeminᵢ|  +  λ·Σ |eğim değişimi|
-  koşullar       |zᵢ₊₁ − zᵢ| ≤ g_max·ds                     (boyuna eğim)
+1. Dinamik programlama (istasyon × kot × {açık yol, tünel}). Tünel ve viyadük maliyeti
+   derinlikle artmadığı için problem dışbükey değildir; hangi tepenin delineceğine,
+   hangisinin aşılacağına burada bütün seçenekler taranarak karar verilir.
+2. Doğrusal programlama (SciPy/HiGHS). Seçilen çözümü düşey kurp koşullarıyla düzgünleştirir:
+
+  en aza indir   Σ wᵢ·|zᵢ − zeminᵢ| + λ·Σ|eğim değişimi| + işletme gideri·(|eğim| − %3)⁺
+  koşullar       |zᵢ₊₁ − zᵢ| ≤ gᵢ·ds                        (açık yol: g_max, tünel: en çok %5)
                  −ds²/(100·K_tepe) ≤ Δ²z ≤ ds²/(100·K_dere)  (düşey kurp)
                  z ≥ su kotu + hava payı                     (köprüler)
 
-Eğim ve K koşulları modelin içindedir: çözüm varsa sağlanmıştır, sonradan düzeltilmez.
-wᵢ her turda gerçek kesit maliyetinden güncellenir; derin yarma tünele, yüksek dolgu
-viyadüğe dönüştüğünde maliyet artışı durduğu için optimizasyon bunları kendiliğinden seçer.
+Tünel eğimi: AB 2004/54/EC Ek I 2.2.2–2.2.3 yeni tünelde %5'in üstüne izin vermez, %3'ün
+üstünde risk analizi ve ek önlem ister; KGM tünel güvenliği rehberi de %5 ve altını önerir.
 """
 import numpy as np
+from numba import njit
 from scipy.optimize import linprog
 from scipy.sparse import coo_matrix, diags, hstack, identity, vstack
 
@@ -21,6 +26,10 @@ from engine.geo import fmt_station
 
 SIDE_SLOPE_FILL = 2.0     # yatay/düşey (KGM: yüksek dolguda 2Y/1D)
 SIDE_SLOPE_CUT = 1.0
+TUNNEL_GRADE = 0.05        # yeni tünelde aşılamaz (2004/54/EC)
+TUNNEL_GRADE_SOFT = 0.03   # üstünde havalandırma ve ek güvenlik önlemi maliyeti
+TUNNEL_COVER = 12.0        # tünel ağzında en az örtü (m)
+MAX_CUT, MAX_FILL = 30.0, 18.0   # daha derini tünel, daha yükseği viyadük
 LAMBDA = 4.0               # eğim değişimi cezası: büyüdükçe daha az sayıda, daha uzun düşey kurp
 
 
@@ -39,18 +48,104 @@ def section_cost(h, W, lanes):
     return np.where(h > 0, np.minimum(fill, U.BRIDGE_KM * lf), np.minimum(cut, U.TUNNEL_KM * lf))
 
 
-def _solve(gz, ds, w, gmax, kc, ks, zmin, lam):
+def open_cost(h, W, lanes):
+    """Açık yolun kesit maliyeti (M₺/km): metraja giren fiyatın aynısı, tünel tavanı yok."""
+    A = section_area(h, W)
+    fill = np.where(h > MAX_FILL, U.BRIDGE_KM * lanes / 2, A * (U.FILL_M3 + 0.5 * U.BORROW_M3) / 1000)
+    cut = A * (U.CUT_M3 + 0.5 * U.SPOIL_M3) / 1000
+    return np.where(h > 0, fill, np.where(h < -MAX_CUT, 3 * cut + 500.0, cut))
+
+
+@njit(nogil=True, cache=True)
+def _dp(gz, zs, co, tun_ok, ct, ds, dz, gopen, gtun, voc, k0, k1, portal):
+    """co[i, k]: açık kesit maliyeti (M₺/km). Döner: kot indeksleri, tünel işareti."""
+    n, m = co.shape
+    INF = 1e18
+    V = np.full((2, m), INF)
+    V[0, k0] = 0.0
+    P = np.zeros((n, 2, m), np.int32)
+    ko, kt = int(gopen * ds / dz + 1e-6), int(gtun * ds / dz + 1e-6)
+    for i in range(1, n):
+        N = np.full((2, m), INF)
+        for k in range(m):
+            for q in range(2):
+                if q == 1 and not tun_ok[i, k]:
+                    continue
+                here = ct if q else co[i, k]
+                K = kt if q else ko
+                best, bp = INF, -1
+                for d in range(-K, K + 1):
+                    j = k - d
+                    if j < 0 or j >= m:
+                        continue
+                    g = abs(d) * dz / ds
+                    c = voc * 8.0 * (g - 0.03) if g > 0.03 else 0.0
+                    if q:
+                        c += ct * 6.0 * (g - 0.03) if g > 0.03 else 0.0
+                    c = (c + here) * ds / 1000.0 + 0.02 * abs(d) * dz / 10.0
+                    for r in range(2):
+                        v = V[r, j]
+                        if v >= INF:
+                            continue
+                        if r != q:
+                            if (kt if r else K) < abs(d):
+                                continue
+                            v += portal
+                        if v + c < best:
+                            best, bp = v + c, j * 2 + r
+                N[q, k] = best
+                P[i, q, k] = bp
+        V = N
+    k, best = k1, V[0, k1]
+    for j in range(m):                      # uç kotuna ulaşılamıyorsa en yakını
+        v = V[0, j] + 50.0 * abs(j - k1) * dz
+        if v < best:
+            best, k = v, j
+    out, tun = np.zeros(n, np.int32), np.zeros(n, np.bool_)
+    q = 0
+    for i in range(n - 1, -1, -1):
+        out[i], tun[i] = k, q == 1
+        if i:
+            p = P[i, q, k]
+            k, q = p // 2, p % 2
+    return out, tun
+
+
+def _global_profile(gz, ds, W, lanes, gmax, voc, f, no_tunnel, free, zmin):
+    """1. aşama. Döner: (kaba kırmızı kot, tünel maskesi)"""
+    dz = max(gmax * ds / 8, 0.25)
+    lo, hi = gz.min() - 25, gz.max() + 25
+    dz = max(dz, (hi - lo) / 1800)
+    zs = np.arange(lo, hi + dz, dz)
+    h = zs[None] - gz[:, None]
+    co = open_cost(h, W, lanes) * f[:, None]
+    co[no_tunnel] = (section_area(h, W) * (U.CUT_M3 + U.FILL_M3) / 2000 * f[:, None])[no_tunnel]
+    co = np.where(free[:, None], 0.02 * np.abs(h), co)
+    wet = np.isfinite(zmin)
+    co[wet] += np.maximum(0, zmin[wet, None] - zs[None]) * 40
+    ok = (h < -TUNNEL_COVER) & ~no_tunnel[:, None] & ~free[:, None]
+    k0, k1 = (int(np.argmin(np.abs(zs - v))) for v in (gz[0], gz[-1]))
+    ct = U.TUNNEL_KM * lanes / 2
+    k, tun = _dp(gz, zs, co, ok, float(ct), float(ds), float(dz), float(gmax), min(gmax, TUNNEL_GRADE),
+                 float(voc), k0, k1, 0.03 * ct)
+    return zs[k], tun
+
+
+def _solve(gz, ds, w, gl, kc, ks, zmin, lam, voc=0.0, zmax=None):
     n = len(gz)
+    gl = np.broadcast_to(np.asarray(gl, float), (n - 1,))
+    zmax = np.full(n, np.nan) if zmax is None else zmax
     I = identity(n, format="csr")
     D1 = diags([-np.ones(n - 1), np.ones(n - 1)], [0, 1], shape=(n - 1, n), format="csr")
     D2 = diags([np.ones(n - 2), -2 * np.ones(n - 2), np.ones(n - 2)], [0, 1, 2],
                shape=(n - 2, n), format="csr")
     m = n - 2
     Z = lambda r, c: coo_matrix((r, c))
-    # x = [z, d⁺, d⁻, c⁺, c⁻, s_eğim, s_uç, s_köprü]
-    wet = np.flatnonzero(np.isfinite(zmin))
+    # x = [z, d⁺, d⁻, c⁺, c⁻, s_eğim, s_uç, s_köprü, s_örtü, e_eğim]
+    wet, deep = np.flatnonzero(np.isfinite(zmin)), np.flatnonzero(np.isfinite(zmax))
+    e = n - 1 if voc > 0 else 0
     ends = coo_matrix(([1.0, 1.0], ([0, 1], [0, n - 1])), shape=(2, n))
-    q = len(wet)
+    q = len(wet) + len(deep) + e
     Aeq = vstack([
         hstack([I, -I, I, Z(n, m), Z(n, m), Z(n, 1), Z(n, 4), Z(n, q)]),
         hstack([D2, Z(m, n), Z(m, n), -identity(m), identity(m), Z(m, 1), Z(m, 4), Z(m, q)]),
@@ -60,13 +155,23 @@ def _solve(gz, ds, w, gmax, kc, ks, zmin, lam):
     beq = np.concatenate([gz, np.zeros(m), gz[[0, -1]]])
     rows = [hstack([sgn * D1, Z(n - 1, 2 * n + 2 * m), -ds * np.ones((n - 1, 1)), Z(n - 1, 4 + q)])
             for sgn in (1, -1)]
-    b = [np.full(n - 1, gmax * ds)] * 2
-    if q:
-        sel = coo_matrix((-np.ones(q), (np.arange(q), wet)), shape=(q, n))
-        rows.append(hstack([sel, Z(q, 2 * n + 2 * m + 5), -identity(q)]))
+    b = [gl * ds] * 2
+    nw, nd, col = len(wet), len(deep), 2 * n + 2 * m + 5
+    if nw:
+        sel = coo_matrix((-np.ones(nw), (np.arange(nw), wet)), shape=(nw, n))
+        rows.append(hstack([sel, Z(nw, col), -identity(nw), Z(nw, nd + e)]))
         b.append(-zmin[wet])
+    if nd:
+        sel = coo_matrix((np.ones(nd), (np.arange(nd), deep)), shape=(nd, n))
+        rows.append(hstack([sel, Z(nd, col + nw), -identity(nd), Z(nd, e)]))
+        b.append(zmax[deep])
+    if e:
+        for sgn in (1, -1):
+            rows.append(hstack([sgn * D1, Z(e, col + nw + nd), -identity(e)]))
+            b.append(np.full(e, 0.03 * ds))
     c = np.concatenate([np.zeros(n), w * ds / 1000, w * ds / 1000, np.full(2 * m, lam / ds),
-                        [1e7], np.full(4, 50.0), np.full(q, 20.0)])
+                        [1e7], np.full(4, 50.0), np.full(nw, 20.0), np.full(nd, 2.0),
+                        np.full(e, voc * 8 / 1000)])
     bounds = ([(None, None)] * n + [(0, None)] * (2 * n)
               + [(0, ds * ds / (100 * ks))] * m + [(0, ds * ds / (100 * kc))] * m
               + [(0, None)] * (5 + q))
@@ -78,46 +183,56 @@ def _solve(gz, ds, w, gmax, kc, ks, zmin, lam):
 
 
 def optimize(sta, ground, W, lanes, gmax, k_crest, k_sag, on_road=None, clearance=None,
-             free=None, passes=3):
+             free=None, passes=2, voc=0.0):
     """
     sta, ground : eksen istasyonları ve arazi kotları (m)
     gmax        : izin verilen boyuna eğim (oran)
-    on_road     : mevcut yol üzerindeki noktalar (hafriyatın çoğu zaten yapılmış)
+    on_road     : mevcut yol üzerindeki noktalar (hafriyatın çoğu yapılmış, yeni tünel açılmaz)
     clearance   : köprü noktalarında istenen en düşük kot (diğer yerlerde NaN)
     free        : mevcut tünel/köprü içindeki noktalar (araziyle ilişkisiz)
-    Döner: (kırmızı kot, bilgi)
+    voc         : taşıt işletme gideri (M₺/km); %3'ün üstündeki her eğim bunu artırır
+    Döner: (kırmızı kot, bilgi). bilgi["tunnel"]: sta noktalarında yeni tünel maskesi
     """
     L = float(sta[-1])
-    ds = float(np.clip(L / 900, 15.0, 120.0))
+    ds = float(np.clip(L / 550, 18.0, 150.0))
     n = max(12, int(round(L / ds)) + 1)
     x = np.linspace(0, L, n)
     ds = x[1] - x[0]
     gz = np.interp(x, sta, ground)
     near = np.clip(np.searchsorted(sta, x), 0, len(sta) - 1)
-    f = np.ones(n)
-    if on_road is not None:
-        f = np.where(np.asarray(on_road)[near], 0.6, 1.0)
-    if free is not None:
-        f = np.where(np.asarray(free)[near], 0.02, f)
+    at = lambda m: np.zeros(n, bool) if m is None else np.asarray(m, bool)[near]
+    onr, fr = at(on_road), at(free)
+    f = np.where(fr, 0.02, np.where(onr, 0.4, 1.0))
     zmin = np.full(n, np.nan)
     if clearance is not None:
         ok = np.isfinite(clearance)
         for s, v in zip(np.asarray(sta)[ok], np.asarray(clearance)[ok]):
             i = int(round(s / ds))
             zmin[i] = np.nanmax([zmin[i], v]) if np.isfinite(zmin[i]) else v
-    w = f * section_cost(np.full(n, 1.0), W, lanes)
-    best = None
+    z0, tun = _global_profile(gz, ds, W, lanes, gmax, voc, f, onr, fr, zmin)
+    gl = np.full(n - 1, gmax)
+    gl[tun[1:] | tun[:-1]] = min(gmax, TUNNEL_GRADE)
+    zmax = np.where(tun, gz - TUNNEL_COVER, np.nan)
+    price = lambda h: np.where(tun, 0.0, f * open_cost(h, W, lanes))
+
+    def weight(h):
+        a = np.maximum(np.abs(h), 0.5)
+        w = f * np.maximum(open_cost(np.clip(np.where(h >= 0, a, -a), -MAX_CUT, None), W, lanes) / a, 0.3)
+        return np.where(tun, 0.01, w)
+    best, h = None, z0 - gz
     for _ in range(passes):
-        z, over = _solve(gz, ds, w, gmax, k_crest, k_sag, zmin, lam=LAMBDA * W)
+        z, over = _solve(gz, ds, weight(h), gl, k_crest, k_sag, zmin, LAMBDA * W, voc, zmax)
         h = z - gz
-        cost = float(np.sum(f * section_cost(h, W, lanes)) * ds / 1000)
+        g = np.abs(np.diff(z)) / ds
+        cost = float(np.sum(price(h)) * ds / 1000 + np.sum(np.maximum(g - 0.03, 0)) * voc * 8 * ds / 1000)
         if best is None or cost < best[0]:
             best = (cost, z, over)
-        a = np.maximum(np.abs(h), 0.5)
-        w = f * np.maximum(section_cost(np.where(h >= 0, a, -a), W, lanes) / a, 0.3)
     cost, z, over = best
-    return np.interp(sta, x, z), {"x": x, "z": z, "ds": ds, "grade_excess": over, "cost": cost,
-                                     "end_gap": float(max(abs(z[0] - gz[0]), abs(z[-1] - gz[-1])))}
+    return np.interp(sta, x, z), {
+        "x": x, "z": z, "ds": ds, "grade_excess": over, "cost": cost,
+        "tunnel": np.interp(sta, x, tun.astype(float)) > 0.5,
+        "tunnel_grade": float(np.abs(np.diff(z)[tun[1:] & tun[:-1]]).max() / ds) if (tun[1:] & tun[:-1]).any() else 0.0,
+        "end_gap": float(max(abs(z[0] - gz[0]), abs(z[-1] - gz[-1])))}
 
 
 def vertical_curves(x, z, k_crest_req, k_sag_req, tol=2e-5):
@@ -205,6 +320,11 @@ def report(sta, ground, road, info, W, gmax, kc, ks, cut, fill):
                      "title": f"Kot farkı %{gmax * 100:.1f} eğimle aşılamıyor ({info['end_gap']:.0f} m eksik)",
                      "detail": "Yol eğimi sınırda tutuldu; bu uzunlukta uç nokta kotuna ulaşılamıyor. "
                                "Ara durakla hat uzatılmalı veya uç nokta değiştirilmeli."})
+    tg = info.get("tunnel_grade", 0.0)
+    if tg > TUNNEL_GRADE_SOFT + 0.001:
+        warn.append({"code": "VC-TUNNEL", "severity": "warning", "station": "", "station_m": 0,
+                     "title": f"Tünel eğimi %{tg * 100:.1f}", "detail": "%3'ün üstündeki tünel eğimi risk analizi, "
+                     "güçlendirilmiş havalandırma ve ek güvenlik önlemi gerektirir (2004/54/EC)."})
     flat = float(np.mean(np.abs(g) < 0.3))
     if flat > 0.25:
         warn.append({"code": "VC-DRAIN", "severity": "warning", "station": "", "station_m": 0,
@@ -216,6 +336,7 @@ def report(sta, ground, road, info, W, gmax, kc, ks, cut, fill):
         "crest_count": sum(v["type"] == "crest" for v in vcs),
         "sag_count": sum(v["type"] == "sag" for v in vcs),
         "max_grade_pct": round(mg, 2), "grade_limit_pct": round(gmax * 100, 2),
+        "tunnel_max_grade_pct": round(tg * 100, 2), "tunnel_grade_limit_pct": round(min(gmax, TUNNEL_GRADE) * 100, 1),
         "k_crest_min": kc, "k_sag_min": ks, "vertical_curves": vcs,
         "start_elevation_m": round(float(z[0]), 2), "end_elevation_m": round(float(z[-1]), 2),
         "cut_fill": {"total_cut_m3": round(cut), "total_fill_m3": round(fill), "balance_m3": round(bal),

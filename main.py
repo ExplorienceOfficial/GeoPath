@@ -119,6 +119,12 @@ def reevaluate_route(coords):
 
 
 @eel.expose
+def select_alternative(mode):
+    """Son analizde hesaplanan başka bir seçeneği asıl güzergâh yapar."""
+    return _run(pipeline.select_alternative, mode)
+
+
+@eel.expose
 def recalculate_cost(lanes):
     """Son güzergâhın maliyetini farklı şerit sayısı için yaklaşık olarak hesaplar."""
     r = _state["result"]

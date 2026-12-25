@@ -73,10 +73,11 @@ def calculate_lcca(route, construction_data=None, analysis_period_years=20, disc
 
     # Taşıt işletme gideri: yol sınıfına ve yolun gerçek ortalama eğimine göre
     voc = AASHTO_USER_COSTS[U.VOC_PROFILE.get(road_class, "primary")]
-    grade = route.get("avg_grade_pct", 0) / 100
-    fuel_factor = 1 + 8 * max(0.0, grade - 0.03)
+    # Güzergâh ortalaması kullanılırsa %8'lik uzun rampa düz kesimlerle seyrelip kaybolur;
+    # etki nokta nokta hesaplanıp ortalanır (yol bulucu ve düşey tasarımla aynı bağıntı).
+    factor = 1 + 8 * route.get("grade_excess_mean", max(0.0, route.get("avg_grade_pct", 0) / 100 - 0.03))
     vkm = aadt * 365 * km
-    tig = {k: round(vkm * v * (fuel_factor if k == "fuel" else 1) / 1e6, 2) for k, v in voc.items()}
+    tig = {k: round(vkm * v * factor / 1e6, 2) for k, v in voc.items()}
     tig_year = sum(tig.values())
 
     npv = _agency_npv(initial, routine, periodic, rehab, 10, years, rate)

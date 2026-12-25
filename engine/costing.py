@@ -8,7 +8,7 @@ from engine import unit_prices as U
 
 
 def quantities(length_km, on_road_km, lanes, platform_w, cut_m3, fill_m3, structures, culverts,
-               settle_mean, wall_m2, junctions, road_class, junction_cost=None):
+               settle_mean, wall_m2, junctions, road_class, junction_cost=None, upgrade_km=None):
     """Güzergâhın ölçülebilir büyüklükleri; şerit değişince maliyet bundan yeniden hesaplanır."""
     tun = sum(s["length_m"] for s in structures if s["type"] == "tunnel" and not s["existing"]) / 1000
     bri = sum(s["length_m"] for s in structures if s["type"] != "tunnel" and not s["existing"]) / 1000
@@ -16,7 +16,8 @@ def quantities(length_km, on_road_km, lanes, platform_w, cut_m3, fill_m3, struct
     return {"length_km": length_km, "on_road_km": on_road_km, "new_km": new_km, "lanes": lanes,
             "platform_width_m": platform_w, "cut_m3": cut_m3, "fill_m3": fill_m3,
             "tunnel_km": tun, "bridge_km": bri, "culverts": culverts, "settlement_mean": settle_mean,
-            "wall_m2": wall_m2, "junctions": junctions, "road_class": road_class,
+            "wall_m2": wall_m2,
+            "upgrade_km": 0.15 * on_road_km if upgrade_km is None else upgrade_km, "junctions": junctions, "road_class": road_class,
             "junction_cost": junctions * U.INTERCHANGE.get(road_class, 12.0) if junction_cost is None else junction_cost}
 
 
@@ -36,7 +37,8 @@ def cost(q, lanes=None):
     cut, fill = q["cut_m3"] * ws, q["fill_m3"] * ws
     net = cut - fill
     haul = max(net, 0) * U.SPOIL_M3 + max(-net, 0) * U.BORROW_M3
-    ha = (new * (W + 15) + old * max(0.0, W - 9) * 0.5) / 10
+    upg = q.get("upgrade_km", 0.15 * old)
+    ha = (new * (W + 15) + upg * W * 0.5) / 10
     land = U.LAND_RURAL_HA + q["settlement_mean"] ** 1.5 * U.LAND_URBAN_HA
     m3 = lambda v: f"{v:,.0f} m³".replace(",", ".")
     tr = lambda v, d=1: f"{v:.{d}f}".replace(".", ",")
@@ -50,6 +52,8 @@ def cost(q, lanes=None):
          f"{tr(new)} km × {L} şerit yeni kaplama."),
         ("Mevcut Yol Üstyapı Yenileme", old * U.REHAB_KM * lf,
          f"{tr(old)} km mevcut koridor × {U.REHAB_KM} M₺/km (2 şerit eşdeğeri)."),
+        ("Mevcut Yol Genişletme ve Güçlendirme", upg * (U.BASE_KM * W / 11 + (U.PAVEMENT_KM + U.SIGNAGE_KM) * lf * 0.5),
+         f"{tr(old)} km mevcut yolun {tr(upg)} km eşdeğeri; toprak yolda payı yüksek, devlet yolunda düşüktür."),
         ("Köprü / Viyadük", q["bridge_km"] * U.BRIDGE_KM * lf,
          f"{q['bridge_km'] * 1000:.0f} m yeni köprü ve viyadük × {U.BRIDGE_KM:.0f} M₺/km (2 şerit)."),
         ("Tünel", q["tunnel_km"] * U.TUNNEL_KM * lf,

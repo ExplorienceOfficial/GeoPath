@@ -96,7 +96,17 @@ def analyze_accident_risk(sta, latlng, grade_pct, curves, V, settlement, structu
         if t["type"] == "tunnel" and t["length_m"] > 500:
             sign(t["start_m"], "tunnel", f"Tünel {t['length_m']} m — far yakınız")
 
-    spots.sort(key=lambda h: -h["risk_score"])
+    # Ardışık virajlar sürücü için tek bir tehlikeli kesimdir: 300 m içindekiler en ağırıyla anılır.
+    merged = []
+    for h in sorted(spots, key=lambda h: h["km"]):
+        if merged and h["km"] - merged[-1]["last"] <= 0.3:
+            m = merged[-1]
+            m["last"] = h["km"]
+            if h["risk_score"] > m["risk_score"]:
+                merged[-1] = {**h, "last": h["km"]}
+        else:
+            merged.append({**h, "last": h["km"]})
+    spots = sorted(({k: v for k, v in m.items() if k != "last"} for m in merged), key=lambda h: -h["risk_score"])
     # Yol uzunluğuna göre normalize: km başına ağırlıklı risk yoğunluğu
     dens = sum(h["risk_score"] for h in spots) / max(total_km, 1.0)
     overall = round(100 * (1 - np.exp(-dens / 60)))
