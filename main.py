@@ -92,6 +92,18 @@ def generate_design_curves(coords, design_speed=90):
 @eel.expose
 def search_address(query):
     if not query or len(query) < 2: return []
+
+    import re
+    coord_match = re.match(r'^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$', query)
+    if coord_match:
+        lat = float(coord_match.group(1))
+        lng = float(coord_match.group(2))
+        return [{
+            "display": f"{lat}, {lng}",
+            "lat": lat,
+            "lng": lng
+        }]
+
     try:
         url = f"https://photon.komoot.io/api/?q={urllib.parse.quote(query)}&limit=5&lang=default"
         req = urllib.request.Request(url, headers={"User-Agent": "GeoPath/2.0"})

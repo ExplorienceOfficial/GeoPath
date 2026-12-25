@@ -447,7 +447,7 @@ def find_path(cost_grid, start, end, elevation=None, road_network=None,
               slope_grid=None, hydro_grid=None, restricted_grid=None,
               settlement_grid=None,
               cell_size_y=100.0, cell_size_x=100.0, aadt=5000,
-              progress_callback=None):
+              progress_callback=None, is_coarse=False):
     """
     LCCA Tabanlı Durum-Genişletilmiş A* Yönlendirici (NUMBA JIT OPTIMIZED).
     """
@@ -469,8 +469,13 @@ def find_path(cost_grid, start, end, elevation=None, road_network=None,
 
     std = ROAD_CLASSES.get(road_class, ROAD_CLASSES["devlet_yolu_2"])
     design_speed = std["design_speed_range"][1]
-    # Kullanıcı isteği: HİÇBİR KOŞULDA %8'İ GEÇMEYECEK
+    # Kullanıcı isteği: HİÇBİR KOŞULDA %8'İ GEÇMEYECEK (İnce aramada)
     grade_limit = min(std["max_grade_mountain"] / 100.0, 0.08)
+    if is_coarse:
+        # Kaba aramada (1/4 çözünürlük) yükseklik verisi kaba olduğu için sahte yüksek eğimler oluşabilir.
+        # Koridor bulmayı engellememesi için kaba aramada limiti çok yüksek (örn: %25) tutuyoruz.
+        # Asıl %8 kısıtı 2. aşamada (İnce Aramada) uygulanacaktır.
+        grade_limit = 0.25
 
     _pv_factor = 9.818
     _annual_maint_factor = (0.42 + 0.13) * _pv_factor
@@ -722,6 +727,8 @@ def _pool_2d(array, factor, pool_type='max'):
     
     if pool_type == 'max':
         return reshaped.max(axis=(1, 3))
+    elif pool_type == 'min':
+        return reshaped.min(axis=(1, 3))
     else:
         return reshaped.mean(axis=(1, 3))
 
@@ -735,13 +742,16 @@ def find_path_multiresolution(cost_grid, start, end, elevation=None, road_networ
     """Çok çözünürlüklü yol bulma — önce kaba, sonra ince, son olarak 360° yumuşatma."""
     # Kaba arama (1/4 çözünürlük)
     factor = 4
-    small_cost = _pool_2d(cost_grid, factor, 'mean')
-    small_elev = _pool_2d(elevation, factor, 'mean')
-    small_road = _pool_2d(road_network, factor, 'max')
-    small_slope = _pool_2d(slope_grid, factor, 'mean')
-    small_hydro = _pool_2d(hydro_grid, factor, 'mean')
-    small_restricted = _pool_2d(restricted_grid, factor, 'mean')
-    small_settlement = _pool_2d(settlement_grid, factor, 'mean')
+    # Kaba arama İYİMSER olmalı — engeller min pooling ile küçültülür
+    # Böylece 4x4 bloktaki en açık hücre alınır ve koridor bulma şansı artar
+    # Detaylı kısıtlar ince aramada (Aşama 2) uygulanır
+    small_cost = _pool_2d(cost_grid, factor, 'min')         # En düşük maliyet (iyimser)
+    small_elev = _pool_2d(elevation, factor, 'mean')         # Ortalama yükseklik (stabil)
+    small_road = _pool_2d(road_network, factor, 'max')       # En güçlü yol sinyali (genişlet)
+    small_slope = _pool_2d(slope_grid, factor, 'min')        # En düşük eğim (iyimser)
+    small_hydro = _pool_2d(hydro_grid, factor, 'min')        # En az su engeli (iyimser)
+    small_restricted = _pool_2d(restricted_grid, factor, 'min')  # En az kısıtlama (iyimser)
+    small_settlement = _pool_2d(settlement_grid, factor, 'min')  # En az yerleşim (iyimser)
 
     s_start = (start[0] // factor, start[1] // factor)
     s_end = (end[0] // factor, end[1] // factor)
@@ -755,7 +765,7 @@ def find_path_multiresolution(cost_grid, start, end, elevation=None, road_networ
                        settlement_grid=small_settlement,
                        cell_size_y=cell_size_y * factor,
                        cell_size_x=cell_size_x * factor,
-                       aadt=aadt)
+                       aadt=aadt, is_coarse=True)
 
     std = ROAD_CLASSES.get(road_class, ROAD_CLASSES["devlet_yolu_2"])
     grade_limit = std["max_grade_mountain"] / 100.0
@@ -805,8 +815,21 @@ def find_path_multiresolution(cost_grid, start, end, elevation=None, road_networ
                          aadt=aadt)
 
     if not full_path:
-        print(f"[MultiRes A*] [{strategy_mode.upper()}] Koridor içinde yol bulunamadı! Tıkanma noktası var.")
-        return None
+        print(f"[MultiRes A*] [{strategy_mode.upper()}] Koridor içinde yol bulunamadı! Tıkanma noktası var. Aşama 2.5: Tam Çözünürlüklü Yedek Arama (RAW) Başlatılıyor...")
+        full_path = find_path(cost_grid, start, end,
+                              elevation=elevation,
+                              road_network=road_network,
+                              road_class=road_class,
+                              strategy_mode=strategy_mode,
+                              slope_grid=slope_grid,
+                              hydro_grid=hydro_grid,
+                              restricted_grid=restricted_grid,
+                              settlement_grid=settlement_grid,
+                              cell_size_y=cell_size_y, cell_size_x=cell_size_x,
+                              aadt=aadt)
+        if not full_path:
+            print(f"[MultiRes A*] [{strategy_mode.upper()}] Tam Çözünürlüklü Yedek Arama da sonuçsuz! Güzergah bulunamadı.")
+            return None
 
     # ── 360° ANY-ANGLE SMOOTHING (Theta* Post-Processing) ──
     return smooth_path_any_angle(full_path, cost_grid, elevation, road_network, max_grade=grade_limit, cell_size_m=(cell_size_y+cell_size_x)/2.0)
