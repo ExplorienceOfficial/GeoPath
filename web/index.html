@@ -7,13 +7,13 @@
     <title>GeoPath PRO — Yol İnşaat Güzergah Optimizasyonu</title>
     <link rel="icon" type="image/png" href="icon.png">
     <link rel="apple-touch-icon" href="icon.png">
-    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <link rel="stylesheet" href="leaflet.css" />
     <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.4.1/dist/MarkerCluster.css" />
     <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.4.1/dist/MarkerCluster.Default.css" />
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap"
         rel="stylesheet">
     <link href="https://fonts.googleapis.com/icon?family=Material+Icons+Round" rel="stylesheet">
-    <link rel="stylesheet" href="style.css">
+    <link rel="stylesheet" href="style.css?v=12.2">
     <script src="/eel.js"></script>
     <script>
         // Session guard — redirect to login if not authenticated
@@ -158,6 +158,34 @@
                 </div>
 
 
+                <div class="settings-item settings-select-item">
+                    <span class="material-icons-round" style="color:#0ea5e9">tune</span>
+                    <div class="settings-item-info"><span class="settings-item-label">Öncelik</span></div>
+                    <select id="profile-select" class="settings-select">
+                        <option value="balanced" selected>Dengeli</option>
+                        <option value="economic">Ekonomik</option>
+                        <option value="safest">En güvenli</option>
+                        <option value="shortest">En kısa</option>
+                    </select>
+                </div>
+                <div class="settings-item settings-select-item">
+                    <span class="material-icons-round" style="color:#64748b">add_road</span>
+                    <div class="settings-item-info"><span class="settings-item-label">Yol sınıfı</span></div>
+                    <select id="road-class-select" class="settings-select">
+                        <option value="auto" selected>Otomatik</option>
+                        <option value="otoyol">Otoyol</option>
+                        <option value="devlet_yolu_1">Devlet Yolu 1</option>
+                        <option value="devlet_yolu_2">Devlet Yolu 2</option>
+                        <option value="il_yolu">İl Yolu</option>
+                    </select>
+                </div>
+                <div class="settings-item" id="settings-prices-btn">
+                    <span class="material-icons-round">payments</span>
+                    <div class="settings-item-info">
+                        <span class="settings-item-label">Birim Fiyatlar</span>
+                        <span class="settings-item-sub">Maliyet tablosu ve veri anahtarı</span>
+                    </div>
+                </div>
                 <div class="settings-divider"></div>
                 <div class="settings-panel-title" style="margin-top:4px">Görünüm</div>
 
@@ -243,7 +271,7 @@
         </div>
         <div class="fu-text">
             <span class="fu-title">Özel Veri Yükle</span>
-            <span class="fu-subtitle">MTA, ŞBP, GeoJSON</span>
+            <span class="fu-subtitle">GeoJSON, KML, KMZ</span>
         </div>
     </button>
 
@@ -588,6 +616,19 @@
         </div>
     </div>
 
+    <!-- BİRİM FİYATLAR -->
+    <div id="modal-prices" class="pr-modal hidden" role="dialog" aria-modal="true" aria-labelledby="pr-title">
+        <form class="pr-box" id="pr-form" novalidate>
+            <header><h3 id="pr-title">Birim Fiyatlar</h3>
+                <button type="button" class="pr-x" id="pr-close" aria-label="Kapat"><span class="material-icons-round">close</span></button></header>
+            <p class="pr-note">Değerler ön fizibilite varsayımıdır; güncel KGM listesindeki fiyatlarla değiştirin. Hem güzergâh
+                seçimini hem maliyeti etkiler ve sonraki analizde geçerli olur.</p>
+            <div id="pr-body"></div>
+            <footer><button type="button" id="pr-reset">Varsayılanlara dön</button><span id="pr-err" role="alert"></span>
+                <button type="submit" class="pr-save">Kaydet</button></footer>
+        </form>
+    </div>
+
     <!-- YOL DETAYLARI MODALI (KAPSAMLI RAPOR) -->
     <div id="modal-route-details" class="modal-3d hidden" style="z-index: 10000; flex-direction: column;">
         <div class="modal-3d-header" style="background: var(--bg-card); border-bottom: 1px solid var(--brd);">
@@ -930,6 +971,7 @@
                 <h3>3D Topografya ve Rota Modeli</h3>
                 <span class="modal-3d-sub">Fareyle döndür • Kaydır • Yaklaştır</span>
             </div>
+            <button class="re-btn" style="margin-left:auto;margin-right:12px;color:#fff" onclick="startFlyover()">Güzergâh boyunca uç</button>
             <button id="close-3d-btn" class="modal-3d-close"><span class="material-icons-round">close</span></button>
         </div>
         <div class="modal-3d-body" id="plot-3d">
@@ -952,9 +994,20 @@
 
     <div id="lane-legend" class="lane-legend hidden"></div>
 
+    <!-- ROTA DÜZENLEME ÇUBUĞU -->
+    <div id="route-edit-bar" class="route-edit-bar hidden">
+        <span class="material-icons-round">edit_road</span>
+        <span>Güzergâhı düzenliyorsunuz</span>
+        <button id="re-cancel-btn" class="re-btn">Vazgeç</button>
+        <button id="re-done-btn" class="re-btn re-primary">Uygula ve yeniden hesapla</button>
+    </div>
     <!-- EĞİM GRAFİĞİ AÇ/KAPAT BUTONU -->
     <div id="route-edit-fab" class="route-fab hidden">
         <div style="display: flex; align-items: center;">
+            <button id="fab-edit-route" title="Güzergâhı haritada sürükleyerek düzenle">
+                <span class="material-icons-round">edit_road</span> Rotayı Düzenle
+            </button>
+            <span class="route-fab-sep"></span>
             <button id="fab-toggle-graph" title="Eğim Grafiğini Aç/Kapat">
                 <span class="material-icons-round">area_chart</span> Eğim Grafiği
             </button>
@@ -994,14 +1047,14 @@
         onerror="this.src='https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js'"></script>
     <script src="OrbitControls.js"
         onerror="this.src='https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js'"></script>
-    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script src="leaflet.js"></script>
     <script src="https://unpkg.com/leaflet.markercluster@1.4.1/dist/leaflet.markercluster.js"></script>
-    <script src="terrain3d.js"></script>
+    <script src="terrain3d.js?v=2.0"></script>
     <script src="i18n.js"></script>
-    <script src="elevation-profile.js?v=9.3"></script>
-    <script src="road-renderer.js?v=1.0"></script>
-    <script src="app.js?v=10.2"></script>
-    <script src="analysis.js?v=9.3"></script>
+    <script src="elevation-profile.js?v=10.0"></script>
+    <script src="road-renderer.js?v=2.1"></script>
+    <script src="app.js?v=12.1"></script>
+    <script src="analysis.js?v=10.0"></script>
     <script src="inspector.js"></script>
     <script src="xai.js"></script>
     <script src="engineering.js"></script>
@@ -1012,6 +1065,8 @@
     <script src="accounts.js"></script>
     <script src="kgm-dashboard.js"></script>
     <script src="context-menu.js"></script>
+    <script src="details.js"></script>
+    <script src="prices.js"></script>
 </body>
 
 </html>

@@ -157,9 +157,14 @@ def apply_seasonal_modifiers(layers, season="auto"):
             direction = "↑" if mult > 1.0 else "↓" if mult < 1.0 else "="
             print(f"  {key}: ×{mult:.2f} {direction}")
         else:
-            modified[key] = layer.copy()
+            modified[key] = layer
 
     return modified
+
+
+def resolve_season(season="auto"):
+    """'auto' veya geçersiz değer için takvimdeki mevsimi döndürür."""
+    return season if season in SEASONAL_MULTIPLIERS else detect_current_season()
 
 
 def get_season_warnings(season="auto"):
@@ -170,12 +175,5 @@ def get_season_warnings(season="auto"):
     -------
     dict : {"label", "icon", "positive": [str], "negative": [str]}
     """
-    if season == "auto":
-        season = detect_current_season()
-
-    return SEASON_INFO.get(season, {
-        "label": season,
-        "icon": "🔄",
-        "positive": [],
-        "negative": [],
-    })
+    key = resolve_season(season)
+    return {**SEASON_INFO[key], "key": key}

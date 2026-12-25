@@ -18,8 +18,9 @@ Referanslar:
   AASHTO LCCA Technical Bulletin — Alternative Comparison Methodology
 """
 
-import numpy as np
 
+# Mevcut yolu kullanma önceliği (güzergâhın tamamı mevcut yoldaysa eklenen ÇKA puanı)
+BROWNFIELD_BONUS = 35.0
 
 # KGM Strateji Geliştirme — Kriter Ağırlıkları
 KGM_CRITERIA_WEIGHTS = {
@@ -31,43 +32,18 @@ KGM_CRITERIA_WEIGHTS = {
 }
 
 
-def _score_economic(route):
-    """
-    Ekonomik kriter puanı (0-100).
-    Düşük maliyet = yüksek puan.
-    KGM NPV karşılaştırması: maliyet ne kadar düşükse o kadar iyi.
-    """
-    cost = route.get("cost_million_tl", 0)
-    distance = route.get("distance_km", 1)
-    cost_per_km = cost / distance if distance > 0 else cost
-    
-    # KGM benchmarkı: yeni inşaat ~40.7 M₺/km, rehab ~5.8 M₺/km
-    # 5.8 M₺/km → 100 puan, 40.7 M₺/km → 50 puan, 80+ M₺/km → 0 puan
-    if cost_per_km <= 5.8:
-        return 100
-    elif cost_per_km <= 40.7:
-        return round(100 - (cost_per_km - 5.8) / (40.7 - 5.8) * 50)
-    else:
-        return max(0, round(50 - (cost_per_km - 40.7) / 40.7 * 50))
+def _score_economic(route, best_npv):
+    """En düşük yaşam döngüsü maliyetli seçenek 100 alır, diğeri oranla düşer."""
+    npv = route.get("total_npv_million_tl") or route.get("cost_million_tl", 0)
+    return round(100 * best_npv / npv) if npv > 0 else 0
 
 
 def _score_safety(route):
-    """
-    Güvenlik kriter puanı (0-100).
-    Düşük eğim ve düz geometri = yüksek güvenlik.
-    Kaynak: KGM Trafik Güvenliği Dairesi — kaza/eğim korelasyonu.
-    """
-    max_slope = route.get("max_slope_pct", 0)
-    
-    # KGM istatistikleri: %6 üzeri eğimde kaza oranı belirgin artar
-    if max_slope <= 4:
-        return 95
-    elif max_slope <= 6:
-        return round(95 - (max_slope - 4) * 10)
-    elif max_slope <= 8:
-        return round(75 - (max_slope - 6) * 15)
-    else:
-        return max(10, round(45 - (max_slope - 8) * 10))
+    """Eğim ve kurp güvenliği (engine.safety_ops güvenlik skoru varsa o kullanılır)."""
+    if route.get("safety_score") is not None:
+        return round(route["safety_score"])
+    g = route.get("max_slope_pct", 0)
+    return max(10, round(95 - max(0, g - 4) * 12))
 
 
 def _score_environmental(route, layers=None):
@@ -96,21 +72,11 @@ def _score_social(route):
 
 
 def _score_engineering(route):
-    """
-    Mühendislik uygunluk puanı (0-100).
-    Eğim sınırları, tırmanış/iniş dengesi.
-    """
-    max_slope = route.get("max_slope_pct", 0)
-    
-    # KGM 2022 §3.2: Dağlık arazide maks %8
-    if max_slope <= 6:
-        slope_score = 100
-    elif max_slope <= 8:
-        slope_score = round(80 - (max_slope - 6) * 15)
-    else:
-        slope_score = max(0, round(50 - (max_slope - 8) * 20))
-    
-    return slope_score
+    """Standart ihlalleri ve büyük sanat yapısı ihtiyacı puanı düşürür."""
+    s = 100 - 12 * route.get("geometry_violations", 0)
+    km = max(route.get("distance_km", 1), 0.1)
+    s -= min(30, 100 * route.get("structure_km", 0) / km)
+    return max(0, round(s))
 
 
 def evaluate_strategies(greenfield_path, brownfield_path, layers, road_class="devlet_yolu_2"):
@@ -120,14 +86,18 @@ def evaluate_strategies(greenfield_path, brownfield_path, layers, road_class="de
     Her alternatif için 5 kriter puanı hesaplanır, ağırlıklı toplam ile
     en yüksek puanı alan alternatif önerilir.
     
-    Yapay eşik / ceza / parametre yoktur. Karar tamamen ÇKA'dan gelir.
+    Mevcut yol önceliği (BROWNFIELD_BONUS) ayrı bir kalem olarak raporlanır.
     """
     if not greenfield_path or not brownfield_path:
         return None
 
+    npv = [r.get("total_npv_million_tl") or r.get("cost_million_tl", 0)
+           for r in (greenfield_path, brownfield_path)]
+    best_npv = min(npv)
+
     # ── Her Alternatif İçin 5 Kriter Puanı ──
     g_scores = {
-        "economic":      _score_economic(greenfield_path),
+        "economic":      _score_economic(greenfield_path, best_npv),
         "safety":        _score_safety(greenfield_path),
         "environmental": _score_environmental(greenfield_path, layers),
         "social":        _score_social(greenfield_path),
@@ -135,7 +105,7 @@ def evaluate_strategies(greenfield_path, brownfield_path, layers, road_class="de
     }
     
     b_scores = {
-        "economic":      _score_economic(brownfield_path),
+        "economic":      _score_economic(brownfield_path, best_npv),
         "safety":        _score_safety(brownfield_path),
         "environmental": _score_environmental(brownfield_path, layers),
         "social":        _score_social(brownfield_path),
@@ -146,10 +116,12 @@ def evaluate_strategies(greenfield_path, brownfield_path, layers, road_class="de
     g_total = sum(g_scores[k] * KGM_CRITERIA_WEIGHTS[k] for k in KGM_CRITERIA_WEIGHTS)
     b_total = sum(b_scores[k] * KGM_CRITERIA_WEIGHTS[k] for k in KGM_CRITERIA_WEIGHTS)
     
-    # İnce ayar: Mevcut yol (Brownfield) senaryosuna +35 puanlık stratejik avantaj.
-    # Bu sayede algoritma eğer altta hazır bir yol (köy yolu bile olsa) varsa onu 
-    # kullanmayı ŞİDDETLE tercih eder. Greenfield ancak mevcut yol imkansızsa seçilir.
-    b_total += 35.0  
+    # Proje tercihi: altta hazır bir yol varsa (köy yolu bile olsa) onu kullanmak şiddetle
+    # tercih edilir. Avantaj, güzergâhın gerçekten mevcut yolu kullanan oranıyla çarpılır;
+    # raporda ÇKA puanına karıştırılmadan ayrıca gösterilir.
+    bonus = BROWNFIELD_BONUS * brownfield_path.get("road_usage_ratio", 0)
+    b_raw = b_total
+    b_total += bonus
     
     # ── Karar ──
     reasons = []
@@ -157,11 +129,11 @@ def evaluate_strategies(greenfield_path, brownfield_path, layers, road_class="de
     if b_total >= g_total:
         recommendation = "brownfield"
         confidence = min(0.95, 0.5 + (b_total - g_total) / 100)
-        reasons.append(f"Mevcut koridor kullanımı makul bulundu. ÇKA: Mevcut({b_total:.1f}) vs Yeni({g_total:.1f})")
+        reasons.append(f"Mevcut koridor kullanımı makul bulundu. ÇKA: Mevcut {b_raw:.1f} + {bonus:.0f} mevcut yol önceliği, Yeni {g_total:.1f}")
     else:
         recommendation = "greenfield"
         confidence = min(0.95, 0.5 + (g_total - b_total) / 100)
-        reasons.append(f"Yeni güzergah belirgin şekilde daha verimli. ÇKA puanı ({g_total:.1f}) > Mevcut koridor ({b_total:.1f})")
+        reasons.append(f"Yeni güzergah belirgin şekilde daha verimli. ÇKA puanı ({g_total:.1f}) > Mevcut koridor ({b_raw:.1f} + {bonus:.0f} öncelik)")
     
     # ── Kriter Bazlı Açıklama ──
     for key in KGM_CRITERIA_WEIGHTS:
@@ -183,12 +155,13 @@ def evaluate_strategies(greenfield_path, brownfield_path, layers, road_class="de
         "reasoning": reasons,
         "comparison": {
             "greenfield_score": round(g_total, 1),
-            "brownfield_score": round(b_total, 1),
+            "brownfield_score": round(b_raw, 1),
+            "brownfield_bonus": round(bonus, 1),
             "greenfield_criteria": g_scores,
             "brownfield_criteria": b_scores,
             "criteria_weights": KGM_CRITERIA_WEIGHTS,
-            "greenfield_npv": greenfield_path.get("cost_million_tl", 0),
-            "brownfield_npv": brownfield_path.get("cost_million_tl", 0),
+            "greenfield_npv": round(npv[0], 1),
+            "brownfield_npv": round(npv[1], 1),
         }
     }
 

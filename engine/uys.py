@@ -217,111 +217,83 @@ def predict_deterioration(current_iri, age_years, traffic_esal_millions, climate
 # HOMOJEN KESİM OLUŞTURMA
 # ═══════════════════════════════════════════════════════════
 
-def create_homogeneous_sections(route, section_length_km=2.0):
+def annual_esal(aadt, heavy_pct=15, lanes=2):
+    """Proje şeridindeki yıllık eşdeğer standart dingil (milyon). Ağır taşıt başına ~1.7 ESAL."""
+    lane_share = 1.0 if lanes <= 2 else 0.9
+    return aadt * heavy_pct / 100 * 365 * 0.5 * lane_share * 1.7 / 1e6
+
+
+def create_homogeneous_sections(route, section_length_km=2.0, station_risk=None, aadt=5000,
+                                heavy_pct=15, lanes=2, horizon=10):
     """
-    Güzergahı homojen kesimlere böler (ÜYS standart yaklaşımı).
-    Her kesim kendi IRI, risk ve kondisyon puanıyla temsil edilir.
+    Güzergâhı homojen kesimlere böler.
+    station_risk: (km dizisi, 0–100 risk dizisi) — kesim riski gerçek katman verisinden okunur.
+    iri_estimate: üstyapı yapıldıktan `horizon` yıl sonra beklenen IRI (yeni kaplama 1.5 m/km).
     """
     distance_km = route.get("distance_km", 0)
-    risk_score = route.get("risk_score", 0)
-    
     if distance_km <= 0:
         return []
-    
-    n_sections = max(1, int(distance_km / section_length_km))
-    sections = []
-    
-    for i in range(n_sections):
-        km_start = round(i * section_length_km, 1)
-        km_end = round(min((i + 1) * section_length_km, distance_km), 1)
-        
-        # Simüle edilmiş varyasyon (gerçek projede sahadan gelecek)
-        variation = np.random.RandomState(seed=i + int(risk_score)).normal(0, 0.1)
-        section_risk = max(0, min(100, risk_score + variation * 20))
-        
-        # IRI tahmini (risk'ten türetilmiş)
-        iri_est = 2.0 + section_risk * 0.06 + abs(variation) * 2
-        iri_class = classify_iri(iri_est)
-        
-        sections.append({
-            "id": i + 1,
-            "km_start": km_start,
-            "km_end": km_end,
-            "length_km": round(km_end - km_start, 1),
-            "risk_score": round(section_risk, 1),
-            "iri_estimate": round(iri_est, 2),
-            "iri_class": iri_class,
-        })
-    
-    return sections
+    n = max(1, int(np.ceil(distance_km / section_length_km - 0.25)))
+    edges = np.linspace(0, distance_km, n + 1)
+    esal = annual_esal(aadt, heavy_pct, lanes)
+    out = []
+    for i in range(n):
+        a, b = float(edges[i]), float(edges[i + 1])
+        risk = float(route.get("risk_score", 0))
+        if station_risk is not None:
+            km, r = station_risk
+            sel = (km >= a) & (km <= b)
+            if sel.any():
+                risk = float(np.mean(r[sel]))
+        # Zayıf zemin ve ıslak kesim bozulmayı hızlandırır
+        cf = 1.0 + risk / 100
+        iri = min(12.0, 1.5 * np.exp(0.025 * horizon * cf) + 0.12 * horizon * esal * cf / 5)
+        out.append({"id": i + 1, "km_start": round(a, 1), "km_end": round(b, 1),
+                    "length_km": round(b - a, 1), "risk_score": round(risk, 1),
+                    "iri_estimate": round(float(iri), 2), "iri_class": classify_iri(float(iri)),
+                    "horizon_years": horizon})
+    return out
 
 
-# ═══════════════════════════════════════════════════════════
-# ÜSTYAPI TASARIM HESABI (AASHTO 93 Basitleştirilmiş)
-# ═══════════════════════════════════════════════════════════
+def _aashto93_log_w18(sn, mr_psi, zr, s0=0.45, dpsi=1.7):
+    return (zr * s0 + 9.36 * np.log10(sn + 1) - 0.20
+            + np.log10(dpsi / 2.7) / (0.40 + 1094 / (sn + 1) ** 5.19)
+            + 2.32 * np.log10(mr_psi) - 8.07)
+
 
 def aashto93_thickness(esal_millions, cbr_percent, reliability=90, service_life_years=20):
     """
-    AASHTO 1993 yöntemine göre esnek üstyapı tabaka kalınlığı hesabı.
-    
-    Parameters
-    ----------
-    esal_millions : float — 20 yıllık toplam ESAL (milyon)
-    cbr_percent : float — Taban zemini CBR değeri (%)
-    reliability : int — Güvenilirlik (%)
-    service_life_years : int
-    
-    Returns
-    -------
-    dict: {sn_required, layers, total_thickness_cm}
+    AASHTO 1993 esnek üstyapı tasarımı: gerekli yapısal sayı (SN) tasarım denkleminin
+    sayısal çözümüdür; tabakalar asgari kalınlıklardan başlayıp SN'yi karşılayana dek artırılır.
     """
-    # CBR → Taban Zemini Resilient Modülü
-    mr_psi = 1500 * cbr_percent  # Yaklaşık
-    
-    # AASHTO 93 SN hesabı (basitleştirilmiş)
-    w18 = esal_millions * 1e6
-    zr = {80: -0.841, 85: -1.037, 90: -1.282, 95: -1.645}.get(reliability, -1.282)
-    s0 = 0.45  # Standart sapma
-    psi_init = 4.2
-    psi_term = 2.5
-    delta_psi = psi_init - psi_term
-    
-    # SN denklemi (iteratif yerine yaklaşık)
-    log_w18 = np.log10(max(w18, 1))
-    sn = 0.5 * (log_w18 - zr * s0 - 7.5 * np.log10(mr_psi / 3000) + 2.0)
-    sn = max(2.0, min(8.0, round(sn, 2)))
-    
-    # Tabaka tasarımı
+    mr_psi = 1500 * cbr_percent
+    zr = {50: 0.0, 80: -0.841, 85: -1.037, 90: -1.282, 95: -1.645}.get(reliability, -1.282)
+    target = np.log10(max(esal_millions, 0.01) * 1e6)
+    lo, hi = 1.0, 12.0
+    for _ in range(60):
+        mid = (lo + hi) / 2
+        lo, hi = (mid, hi) if _aashto93_log_w18(mid, mr_psi, zr) < target else (lo, mid)
+    sn = round(hi, 2)
     layers = [
-        {"name": "BSK Aşınma", "material": "Bitümlü Sıcak Karışım (TMA/PMB)",
-         "a_coeff": 0.44, "min_cm": 5, "color": "#333"},
-        {"name": "BSK Binder", "material": "Bitümlü Sıcak Karışım (Binder)",
-         "a_coeff": 0.40, "min_cm": 8, "color": "#555"},
-        {"name": "Plent-Mix Temel", "material": "Bitüm Bağlayıcılı Temel",
-         "a_coeff": 0.30, "min_cm": 15, "color": "#888"},
-        {"name": "Granüler Alt Temel", "material": "Kırmataş (KGM Poz 16)",
-         "a_coeff": 0.11, "min_cm": 20, "color": "#aaa"},
+        {"name": "BSK Aşınma", "material": "Bitümlü sıcak karışım", "a_coeff": 0.44, "thickness_cm": 5,
+         "max_cm": 5, "color": "#333"},
+        {"name": "BSK Binder", "material": "Bitümlü sıcak karışım", "a_coeff": 0.40, "thickness_cm": 6,
+         "max_cm": 10, "color": "#555"},
+        {"name": "Bitümlü Temel", "material": "Bitüm bağlayıcılı temel", "a_coeff": 0.30, "thickness_cm": 8,
+         "max_cm": 20, "color": "#777"},
+        {"name": "Plent-Miks Temel", "material": "Granüler temel", "a_coeff": 0.14, "thickness_cm": 15,
+         "max_cm": 30, "color": "#999"},
+        {"name": "Alt Temel", "material": "Granüler alt temel", "a_coeff": 0.11, "thickness_cm": 20,
+         "max_cm": 60, "color": "#bbb"},
     ]
-    
-    # Kalınlık dağıtımı
-    remaining_sn = sn
-    total_cm = 0
-    for layer in layers:
-        needed_h_inch = remaining_sn / layer["a_coeff"]
-        h_cm = max(layer["min_cm"], round(needed_h_inch * 2.54, 0))
-        provided_sn = (h_cm / 2.54) * layer["a_coeff"]
-        remaining_sn = max(0, remaining_sn - provided_sn)
-        layer["thickness_cm"] = int(h_cm)
-        layer["provided_sn"] = round(provided_sn, 2)
-        total_cm += h_cm
-    
-    return {
-        "sn_required": sn,
-        "mr_psi": round(mr_psi, 0),
-        "cbr": cbr_percent,
-        "esal_millions": esal_millions,
-        "reliability": reliability,
-        "layers": layers,
-        "total_thickness_cm": int(total_cm),
-        "design_life_years": service_life_years,
-    }
+    have = lambda: sum(l["thickness_cm"] / 2.54 * l["a_coeff"] for l in layers)
+    for l in (layers[4], layers[3], layers[2], layers[1]):   # önce ucuz tabakalar
+        while have() < sn and l["thickness_cm"] < l["max_cm"]:
+            l["thickness_cm"] += 1
+    for l in layers:
+        l["provided_sn"] = round(l["thickness_cm"] / 2.54 * l["a_coeff"], 2)
+        del l["max_cm"]
+    return {"sn_required": sn, "sn_provided": round(have(), 2), "mr_psi": round(mr_psi), "cbr": cbr_percent,
+            "esal_millions": round(esal_millions, 2), "reliability": reliability, "layers": layers,
+            "total_thickness_cm": sum(l["thickness_cm"] for l in layers),
+            "design_life_years": service_life_years}

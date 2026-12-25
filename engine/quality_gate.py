@@ -15,6 +15,24 @@ Kontrol Hiyerarşisi:
   SEVIYE 3 (MINOR)   — Uyarı, proje dosyasına not düşülür
 """
 
+def _group(items):
+    """Aynı kontrolün tekrar eden bulgularını tek maddede toplar (istasyonlarıyla)."""
+    import re
+    out = {}
+    for it in items:
+        kind = re.sub(r"[#\d.,%=<>]+", "", it["title"]).strip()
+        out.setdefault((it["code"], kind[:40]), []).append(it)
+    res = []
+    for group in out.values():
+        first = dict(group[0])
+        if len(group) > 1:
+            first["count"] = len(group)
+            first["stations"] = [g.get("station", "") for g in group if g.get("station")][:12]
+            first["title"] = f"{len(group)} noktada — {first['title']}"
+        res.append(first)
+    return res
+
+
 def run_quality_gate(route, horizontal_alignment, vertical_alignment, road_class="devlet_yolu_2"):
     """
     Tüm mühendislik modüllerinin çıktılarını birleştirerek
@@ -44,7 +62,7 @@ def run_quality_gate(route, horizontal_alignment, vertical_alignment, road_class
     blockers = []
     majors = []
     minors = []
-    
+
     # ═══════════════════════════════════════════
     # SEVIYE 1: BLOCKER KONTROLLERI
     # ═══════════════════════════════════════════
@@ -68,7 +86,7 @@ def run_quality_gate(route, horizontal_alignment, vertical_alignment, road_class
         ha_violations = ha_feasibility.get("violations", [])
         for v in ha_violations:
             blockers.append({
-                "code": f"QG-B002",
+                "code": "QG-B002",
                 "category": "Yatay Geometri",
                 "title": v["title"],
                 "standard": f"KGM 2022 §4.1 — Min R={std.get('min_curve_radius_min', 120)}m",
@@ -87,7 +105,7 @@ def run_quality_gate(route, horizontal_alignment, vertical_alignment, road_class
                     "category": "Düşey Eğim",
                     "title": v["title"],
                     "standard": f"KGM 2022 §5.1 — Maks eğim: %{slope_limit}",
-                    "action": "Güzergah kotu düşürülmeli/yükseltilmeli, tünel/viyadük değerlendirilmeli",
+                    "action": v.get("detail", "Güzergâh kotu değiştirilmeli, tünel/viyadük değerlendirilmeli"),
                     "station": v.get("station", ""),
                 })
             elif "K" in v.get("code", ""):
@@ -95,7 +113,7 @@ def run_quality_gate(route, horizontal_alignment, vertical_alignment, road_class
                     "code": "QG-B004",
                     "category": "Düşey Kurp",
                     "title": v["title"],
-                    "standard": f"KGM 2022 §5.2 — K değeri tablosu",
+                    "standard": "KGM 2022 §5.2 — K değeri tablosu",
                     "action": "Düşey kurp uzunluğu artırılmalı",
                     "station": v.get("station", ""),
                 })
@@ -118,11 +136,12 @@ def run_quality_gate(route, horizontal_alignment, vertical_alignment, road_class
     if horizontal_alignment:
         ha_warnings = ha_feasibility.get("warnings", [])
         for w in ha_warnings:
-            majors.append({
-                "code": "QG-M002",
-                "category": "Görüş Mesafesi",
+            sight = "SSD" in w.get("code", "")
+            (majors if sight else minors).append({
+                "code": "QG-M002" if sight else "QG-I003",
+                "category": "Görüş Mesafesi" if sight else "Yatay Geometri",
                 "title": w["title"],
-                "note": "Şev kazısı veya yarıçap büyütme ile çözülebilir",
+                "note": w.get("detail", "Şev kazısı veya yarıçap büyütme ile çözülebilir"),
                 "station": w.get("station", ""),
             })
     
@@ -131,9 +150,9 @@ def run_quality_gate(route, horizontal_alignment, vertical_alignment, road_class
         for w in va_warnings:
             majors.append({
                 "code": "QG-M003",
-                "category": "Düşey Görüş Mesafesi",
+                "category": "Düşey Geometri",
                 "title": w["title"],
-                "note": "K değeri artırılarak iyileştirilebilir",
+                "note": w.get("detail", ""),
                 "station": w.get("station", ""),
             })
     
@@ -144,7 +163,8 @@ def run_quality_gate(route, horizontal_alignment, vertical_alignment, road_class
         for c in horizontal_alignment.get("curves", []):
             if "station_m" in c:
                 st = float(c["station_m"])
-                hc_list.append({"start_m": st - 50, "end_m": st + 50, "L": 100, "R": c.get("radius", 250)})
+                hc_list.append({"start_m": c.get("start_m", st - 50), "end_m": c.get("end_m", st + 50),
+                                "L": c.get("end_m", st + 50) - c.get("start_m", st - 50), "R": c.get("R", 250)})
         
         vc_list = []
         if "vertical_curves" in vertical_alignment:
@@ -171,7 +191,7 @@ def run_quality_gate(route, horizontal_alignment, vertical_alignment, road_class
         total_cut = cf.get("total_cut_m3", 1)
         if total_cut > 0 and abs(balance) > total_cut * 0.5:
             majors.append({
-                "code": "QG-M004",
+                "code": "QG-M005",
                 "category": "Kazı-Dolgu",
                 "title": f"Kazı-dolgu dengesizliği: {cf.get('balance_status', 'bilinmiyor')} ({abs(balance):.0f} m³)",
                 "note": "Mass-haul optimizasyonu veya deponi alanı planlaması gerekli",
@@ -210,6 +230,7 @@ def run_quality_gate(route, horizontal_alignment, vertical_alignment, road_class
     # KARAR (VERDICT)
     # ═══════════════════════════════════════════
     
+    blockers, majors, minors = _group(blockers), _group(majors), _group(minors)
     if blockers:
         verdict = "FAIL"
         publishable = False

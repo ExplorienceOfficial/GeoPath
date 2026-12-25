@@ -7,9 +7,6 @@ Maliyet ve Süre Tahmini:
   - Tüm veriler fiziksel miktarlar üzerinden hesaplanır.
 """
 
-import numpy as np
-import math
-
 
 # ─── KGM İNŞAAT SÜRE STANDARTLARI (2026) ────────────────────
 # Kaynak: KGM Strateji Geliştirme — Şantiye Verimlilik Katsayıları
@@ -34,17 +31,23 @@ def estimate_construction_time(route, layers, season_info=None):
     distance_km = route.get("distance_km", 0)
     
     # Sanat yapıları mesafeleri (varsa)
-    tunnel_km = sum(s["length_m"] for s in route.get("structures", []) if s["type"] == "tunnel") / 1000.0
-    bridge_km = sum(s["length_m"] for s in route.get("structures", []) if s["type"] in ("bridge", "viaduct")) / 1000.0
-    road_km = distance_km - tunnel_km - bridge_km
+    new = [s for s in route.get("structures", []) if not s.get("existing")]
+    tunnel_km = sum(s["length_m"] for s in new if s["type"] == "tunnel") / 1000.0
+    bridge_km = sum(s["length_m"] for s in new if s["type"] in ("bridge", "viaduct")) / 1000.0
+    # Mevcut yolun yenilenmesi yeni inşaattan ~3 kat hızlıdır
+    on_road_km = route.get("on_road_km", 0)
+    road_km = max(0.0, distance_km - on_road_km - tunnel_km - bridge_km) + on_road_km / 3
     
     # Kritik yol (Parallel scheduling varsayımı ile en uzun kalem baz alınır)
     t_road = road_km / BASE_SPEED_KM_PER_MONTH
-    t_tunnel = tunnel_km * TUNNEL_MONTHS_PER_KM
-    t_bridge = bridge_km * BRIDGE_MONTHS_PER_KM
+    # Tüneller iki ağızdan, köprüler birden çok ekiple ilerler
+    t_tunnel = tunnel_km * TUNNEL_MONTHS_PER_KM / 2
+    t_bridge = bridge_km * BRIDGE_MONTHS_PER_KM / 2
     
     # Toplam süre (Kritik yolların %70 paralel yürütüldüğü varsayımı)
-    total_months = max(t_road, t_tunnel, t_bridge) + (min(t_road, t_tunnel, t_bridge) * 0.3)
+    # En uzun kalem kritik yoldur; diğerlerinin %30'u paralel yürütülemez.
+    parts = [t_road, t_tunnel, t_bridge]
+    total_months = max(6.0, max(parts) + 0.3 * (sum(parts) - max(parts)))
     
     # Gantt chart fazları (KGM Proje Yönetimi Standart Bölünmesi)
     phases = [
@@ -61,10 +64,11 @@ def estimate_construction_time(route, layers, season_info=None):
     season_label = ""
     if season_info:
         season_label = season_info.get("label", "")
-        for key, eff in SEASON_EFFICIENCY.items():
-            if key in season_label.lower():
-                efficiency = eff
-                break
+        # Mevsim yalnızca başlangıcı etkiler; bir yıldan uzun işte etki yıl ortalamasına yaklaşır.
+        start_eff = SEASON_EFFICIENCY.get(season_info.get("key"), 1.0)
+        yearly = sum(SEASON_EFFICIENCY.values()) / len(SEASON_EFFICIENCY)
+        w = min(1.0, 3.0 / total_months)
+        efficiency = round(w * start_eff + (1 - w) * yearly, 2)
 
     adjusted_months = round(total_months / efficiency, 1)
 
@@ -72,74 +76,11 @@ def estimate_construction_time(route, layers, season_info=None):
         "total_months": round(total_months, 1),
         "adjusted_months": adjusted_months,
         "phases": phases,
+        "difficulty_factor": round(total_months / max(distance_km / BASE_SPEED_KM_PER_MONTH, 0.5), 2),
         "season_efficiency": efficiency,
         "season_label": season_label,
         "years": round(adjusted_months / 12, 1),
     }
-
-
-def detect_structures(route, layers, bounds, grid_size):
-    """
-    KGM Standartlarına göre sanat yapısı tespiti.
-    Birim fiyatlar: Tunnel=180M/km, Bridge=400M/km (2026 KGM Pozları)
-    """
-    structures = []
-    coords = route.get("coords", [])
-    if not coords or len(coords) < 5:
-        return structures
-
-    elevation = layers.get("elevation")
-    hydrology = layers.get("hydrology")
-    slope_layer = layers.get("slope")
-
-    gs = grid_size
-    lat_r = bounds[1][0] - bounds[0][0]
-    lng_r = bounds[1][1] - bounds[0][1]
-
-    steep_streak = 0
-    
-    for i, (lat, lng) in enumerate(coords):
-        y = int((bounds[1][0] - lat) / lat_r * (gs - 1))
-        x = int((lng - bounds[0][1]) / lng_r * (gs - 1))
-        y = max(0, min(gs - 1, y)); x = max(0, min(gs - 1, x))
-
-        hydro_val = float(hydrology[y, x]) if hydrology is not None else 0
-        slope_val = float(slope_layer[y, x]) if slope_layer is not None else 0
-
-        # ── KÖPRÜ (Poz 21.xxx) ──
-        if hydro_val > 0.0:
-            if not any(abs(s["lat"] - lat) < 0.005 and s["type"] == "bridge" for s in structures):
-                length_m = int(max(hydro_val, 0.2) * 400 + 50)
-                structures.append({
-                    "type": "bridge", "icon": "🌉", "title": "Köprü (Poz 21.xxx)",
-                    "lat": lat, "lng": lng,
-                    "km": round(i / len(coords) * route.get("distance_km", 0), 1),
-                    "length_m": length_m,
-                    "cost_million_tl": round(length_m / 1000.0 * 400.0, 1),
-                    "reason": "KGM Standart §2.4: Su geçişi sanat yapısı zorunluluğu (Dere = %100 Köprü)",
-                    "construction_months": round(length_m / 1000.0 * BRIDGE_MONTHS_PER_KM, 1),
-                })
-
-        # ── TÜNEL (Poz 18.xxx) ──
-        if slope_val > 0.8:
-            steep_streak += 1
-            if steep_streak >= 6: # ~600m dik yamaç
-                if not any(abs(s["lat"] - lat) < 0.01 and s["type"] == "tunnel" for s in structures):
-                    length_m = int(steep_streak * 100)
-                    structures.append({
-                        "type": "tunnel", "icon": "🚇", "title": "Tünel (Poz 18.xxx)",
-                        "lat": lat, "lng": lng,
-                        "km": round(i / len(coords) * route.get("distance_km", 0), 1),
-                        "length_m": length_m,
-                        "cost_million_tl": round(length_m / 1000.0 * 180.0, 1),
-                        "reason": "KGM Teknik §3.1: Dağlık arazide tünel geçişi zorunluluğu",
-                        "construction_months": round(length_m / 1000.0 * TUNNEL_MONTHS_PER_KM, 1),
-                    })
-                    steep_streak = 0
-        else:
-            steep_streak = 0
-
-    return structures
 
 
 def suggest_drilling_points(route, layers, bounds, grid_size):

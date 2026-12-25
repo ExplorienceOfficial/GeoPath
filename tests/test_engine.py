@@ -5,9 +5,6 @@ Temel birim testleri ve entegrasyon testleri.
 Çalıştırma: python -m pytest tests/ -v
 """
 
-import sys, os
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
-
 import numpy as np
 import pytest
 
@@ -153,7 +150,8 @@ class TestLandslide:
 class TestCache:
     """engine/cache.py testleri"""
 
-    def test_cache_cycle(self):
+    def test_cache_cycle(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("engine.cache.CACHE_DIR", str(tmp_path / "c"))
         from engine.cache import set_cache, get_cache, clear_cache
         bounds = [[39.0, 32.0], [39.5, 32.5]]
         set_cache("test", bounds, {"data": "hello"})

@@ -8,29 +8,21 @@ Ticari Kullanım: ✅ Tamamen serbesttir.
 
 API Anahtarı : NASA FIRMS kullanmak için ücretsiz bir MAP_KEY gereklidir.
                https://firms.modaps.eosdis.nasa.gov/api/area/
-               Anahtar, ortam değişkeni olarak ayarlanabilir: NASA_FIRMS_KEY
+               Anahtar, Ayarlar > Birim Fiyatlar ekranından veya NASA_FIRMS_KEY
+               ortam değişkeninden okunur; koda yazılmaz.
                Anahtar yoksa yangın tespiti devre dışı kalır (hata vermez).
 """
 
 import numpy as np
-import urllib.request
-import urllib.parse
-import json
-import ssl
-import os
 import csv
 import io
 
-_ssl_ctx = ssl.create_default_context()
-_ssl_ctx.check_hostname = False
-_ssl_ctx.verify_mode = ssl.CERT_NONE
+from engine.net import get_bytes
+from engine.settings import firms_key
 
 # NASA FIRMS API — Güncel v2 endpoint
 FIRMS_BASE = "https://firms.modaps.eosdis.nasa.gov/api/area/csv"
 REQUEST_TIMEOUT = 20
-
-# Ücretsiz API anahtarı (https://firms.modaps.eosdis.nasa.gov/api/ adresinden alınır)
-DEFAULT_API_KEY = "aa771d612cfc823eddaad749c6fb488c"
 
 
 def fetch_active_fires(bounds, api_key=None, days=2, progress_cb=None):
@@ -46,12 +38,12 @@ def fetch_active_fires(bounds, api_key=None, days=2, progress_cb=None):
 
     Returns
     -------
-    list[dict] : Yangın noktaları listesi. Hata durumunda boş liste.
+    list[dict] : Yangın noktaları (boş liste = yangın yok). Servise ulaşılamazsa None.
     """
-    key = api_key or os.environ.get("NASA_FIRMS_KEY", DEFAULT_API_KEY)
+    key = api_key or firms_key()
     if not key:
         print("[Fire] NASA FIRMS API anahtarı yok — devre dışı")
-        return []
+        return None
 
     if progress_cb:
         progress_cb("🔥 Aktif orman yangını riskleri kontrol ediliyor...")
@@ -79,29 +71,19 @@ def fetch_active_fires(bounds, api_key=None, days=2, progress_cb=None):
     for source in sources:
         url = f"{FIRMS_BASE}/{key}/{source}/{area_str}/{days}"
         try:
-            req = urllib.request.Request(url, headers={
-                "User-Agent": "GeoPath-PRO/3.0 (+https://geopath.app)",
-                "Accept": "text/csv"
-            })
-            with urllib.request.urlopen(req, context=_ssl_ctx, timeout=REQUEST_TIMEOUT) as resp:
-                raw = resp.read().decode()
-                if raw and not raw.startswith("<!") and "error" not in raw.lower() and len(raw) > 50:
-                    print(f"[Fire] {source} kaynağından veri alındı")
-                    break
-                else:
-                    print(f"[Fire] {source} geçersiz yanıt, diğer kaynak deneniyor...")
-                    raw = None
-        except urllib.error.HTTPError as he:
-            print(f"[Fire] {source} HTTP {he.code}: {he.reason}")
-            raw = None
+            raw = get_bytes(url, headers={"Accept": "text/csv"}, timeout=REQUEST_TIMEOUT, retries=0).decode()
+            if raw.lower().startswith("latitude"):
+                print(f"[Fire] {source} kaynağından veri alındı")
+                break
+            print(f"[Fire] {source} geçersiz yanıt, diğer kaynak deneniyor...")
         except Exception as e:
-            print(f"[Fire] {source} hatası: {e}")
-            raw = None
+            # Hata metni API anahtarını içeren URL'yi taşıyabilir; yalnızca tür yazılır.
+            print(f"[Fire] {source} hatası: {type(e).__name__}")
+        raw = None
 
     if not raw:
         print("[Fire] Tüm FIRMS kaynakları başarısız — yangın verisi devre dışı")
-
-        return []
+        return None
 
     # CSV yanıtını ayrıştır
     fires = []
@@ -130,7 +112,7 @@ def fetch_active_fires(bounds, api_key=None, days=2, progress_cb=None):
         print(f"[Fire] FIRMS veri ayrıştırma hatası: {e}")
         if raw:
             print(f"[Fire] Yanıt başlangıcı: {raw[:300]}")
-        return []
+        return None
 
     print(f"[Fire] ✓ {len(fires)} aktif yangın noktası tespit edildi")
     return fires

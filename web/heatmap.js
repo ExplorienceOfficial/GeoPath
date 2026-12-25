@@ -36,71 +36,25 @@ function toggleHeatmap(layerKey) {
 
 function renderHeatmapOverlay(layerKey) {
     const result = window._lastAnalysisResult;
-    if (!result || !result.elevation_grid) return;
-
-    const bounds = result.bounds;
-    const grid = result.elevation_grid; // Use grid dimensions
-    const gs = grid.length;
-
-    // Canvas oluştur
-    if (!heatmapCanvas) {
-        heatmapCanvas = document.createElement('canvas');
-    }
-    heatmapCanvas.width = gs;
-    heatmapCanvas.height = gs;
+    const b64 = result?.heat_layers?.layers?.[layerKey];
+    if (!b64) { toast('Bu projede ısı haritası verisi yok; analizi yeniden çalıştırın', 'err'); return; }
+    const n = result.heat_layers.n;
+    const raw = atob(b64);
+    heatmapCanvas = heatmapCanvas || document.createElement('canvas');
+    heatmapCanvas.width = heatmapCanvas.height = n;
     const ctx = heatmapCanvas.getContext('2d');
-
-    // Renk paleti
-    const colors = HEAT_COLORS[layerKey] || HEAT_COLORS.slope;
-    const imgData = ctx.createImageData(gs, gs);
-
-    // Katman değerlerini renklere çevir (grid verisi frontend'de yok,
-    // sadece elevation var. Bu yüzden elevation'ı örnek overlay olarak kullan)
-    for (let y = 0; y < gs; y++) {
-        for (let x = 0; x < gs; x++) {
-            const idx = (y * gs + x) * 4;
-
-            // Elevation-based heatmap (0-1 normalize)
-            let val = 0;
-            if (grid[y] && grid[y][x] !== undefined) {
-                // Global min/max ile normalize et
-                const minE = result.tech_data?.elevation?.min || 0;
-                const maxE = result.tech_data?.elevation?.max || 1000;
-                val = Math.max(0, Math.min(1, (grid[y][x] - minE) / (maxE - minE + 1)));
-            }
-
-            const r = Math.round(colors.low[0] + (colors.high[0] - colors.low[0]) * val);
-            const g = Math.round(colors.low[1] + (colors.high[1] - colors.low[1]) * val);
-            const b = Math.round(colors.low[2] + (colors.high[2] - colors.low[2]) * val);
-
-            imgData.data[idx] = r;
-            imgData.data[idx + 1] = g;
-            imgData.data[idx + 2] = b;
-            imgData.data[idx + 3] = 140; // Şeffaflık
-        }
+    const img = ctx.createImageData(n, n);
+    const { low, high } = HEAT_COLORS[layerKey] || HEAT_COLORS.slope;
+    for (let i = 0; i < n * n; i++) {
+        const v = raw.charCodeAt(i) / 255;
+        for (let c = 0; c < 3; c++) img.data[i * 4 + c] = Math.round(low[c] + (high[c] - low[c]) * v);
+        img.data[i * 4 + 3] = v < 0.02 ? 0 : Math.round(50 + 185 * v);   // değer yoksa harita görünür kalır
     }
-
-    ctx.putImageData(imgData, 0, 0);
-
-    // Leaflet overlay
+    ctx.putImageData(img, 0, 0);
     if (heatmapOverlay) map.removeLayer(heatmapOverlay);
-
-    const mapBounds = [
-        [bounds[0][0], bounds[0][1]],
-        [bounds[1][0], bounds[1][1]]
-    ];
-
-    heatmapOverlay = L.imageOverlay(heatmapCanvas.toDataURL(), mapBounds, {
-        opacity: 0.6,
-        interactive: false
-    }).addTo(map);
-
+    heatmapOverlay = L.imageOverlay(heatmapCanvas.toDataURL(), result.bounds, { opacity: 0.7, interactive: false }).addTo(map);
     heatmapVisible = true;
-
-    // Aktif butonu işaretle
-    document.querySelectorAll('.heat-btn').forEach(b => {
-        b.classList.toggle('active', b.dataset.layer === layerKey);
-    });
+    document.querySelectorAll('.heat-btn').forEach(b => b.classList.toggle('active', b.dataset.layer === layerKey));
 }
 
 function clearHeatmap() {

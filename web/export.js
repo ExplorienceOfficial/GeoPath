@@ -97,7 +97,7 @@ async function exportPDF() {
             doc.setDrawColor(...C_BORDER); doc.setLineWidth(0.3);
             doc.line(ML, PH - MB - 4, PW - MR, PH - MB - 4);
             doc.setFont(FONT, 'bold'); doc.setFontSize(8); doc.setTextColor(...C_MUTED);
-            doc.text('ŞİRKET İÇİ GİZLİ', ML, PH - MB + 2);
+            doc.text('ÖN FİZİBİLİTE — KESİN PROJE YERİNE GEÇMEZ', ML, PH - MB + 2);
             doc.text(`SAYFA ${pageNum}`, PW - MR, PH - MB + 2, { align: 'right' });
         };
 
@@ -260,17 +260,17 @@ async function exportPDF() {
         if (r.horizontal_alignment) {
             const h = r.horizontal_alignment;
             eRow('Yatay Kurp Sayısı', h.curve_count ?? '-');
-            eRow('Minimum Kurp Yarıçapı', `${h.min_radius} m`, h.min_radius < 50);
+            eRow('Minimum Kurp Yarıçapı', `${h.min_radius} m`, h.feasibility?.violations?.length > 0);
             eRow('Maks. Defleksiyon Açısı', `${h.max_deflection}°`, h.max_deflection > 120);
         }
         if (r.vertical_alignment) {
             const v = r.vertical_alignment;
             eRow('Düşey Aliyman (VPI)', v.vpi_count ?? '-');
-            eRow('Maksimum Boyuna Eğim', `%${v.max_grade_pct?.toFixed(1)}`, v.max_grade_pct > 8);
+            eRow('Maksimum Boyuna Eğim', `%${v.max_grade_pct?.toFixed(1)}`, v.max_grade_pct > v.grade_limit_pct + 0.05);
             eRow('Tepe / Vadi Kurpları', `${v.crest_count} / ${v.sag_count}`);
         }
         if (rt) {
-            eRow('Maks. Yüzey Eğimi', `%${rt.max_slope_pct}`);
+            eRow('Arazinin En Dik Eğimi', `%${rt.terrain_max_slope_pct}`);
             eRow('Toplam Tırmanma', `${rt.total_ascent_m ?? '-'} m`);
         }
         
@@ -344,9 +344,9 @@ async function exportPDF() {
             const srcMap = { elevation: 'Sayısal Yükseklik Modeli (DEM)', slope: 'Eğim Sınıflandırması', hydrology: 'Hidrolojik Şebeke', settlement: 'Meskun Mahaller', vegetation: 'Bitki Örtüsü', landcover: 'Arazi Örtüsü', seismic: 'Sismik Aktivite', seismic_usgs: 'USGS Deprem', seismic_afad: 'AFAD Deprem', soil: 'Zemin ve Jeoloji', fire: 'Termal Anomaliler (Yangın)', road_network: 'Karayolu Ağı' };
             
             const srcRows = Object.entries(r.data_sources).map(([k, v]) => {
-                const isSynth = String(v).includes('Sentetik');
-                const isDis = String(v).includes('Devre');
-                let cat = isSynth ? 'Sentetik Model' : isDis ? 'Devre Dışı' : 'Kurumsal CBS Servisi';
+                const isSynth = /tahmin|sabit orta/.test(String(v));
+                const isDis = String(v).includes('Alınamadı');
+                let cat = isSynth ? 'Tahmin' : isDis ? 'Alınamadı' : 'Kurumsal CBS Servisi';
                 return [srcMap[k] || k, v, cat];
             });
 
@@ -372,7 +372,7 @@ async function exportPDF() {
                     }
                     if (data.section === 'body' && data.column.index === 2) {
                         const txt = data.cell.text.join('');
-                        const clr = txt.includes('Kurumsal') ? C_GREEN : txt.includes('Devre') ? C_RED : [230, 113, 0];
+                        const clr = txt.includes('Kurumsal') ? C_GREEN : txt.includes('Alınamadı') ? C_RED : [230, 113, 0];
                         data.doc.setTextColor(...clr);
                     }
                 }

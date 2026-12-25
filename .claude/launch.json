@@ -1,0 +1,12 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "geopath",
+      "runtimeExecutable": ".venv/Scripts/python.exe",
+      "runtimeArgs": ["main.py"],
+      "env": { "GEOPATH_HEADLESS": "1", "GEOPATH_PORT": "8123" },
+      "port": 8123
+    }
+  ]
+}

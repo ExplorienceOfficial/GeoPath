@@ -72,26 +72,14 @@ def _risk_emoji(score):
     return "⛔"
 
 
-def _confidence_level(data_sources):
-    """Veri kaynaklarının güvenilirlik yüzdesini hesaplar."""
+def _confidence_level(data_sources, pct=None):
+    """Veri güven puanı (toplayıcıdan gelir) ve açıklaması."""
     if not data_sources:
         return 0, "Veri kaynağı bilgisi yok"
-
-    real_count = 0
-    total_count = 0
-    for key, source in data_sources.items():
-        # Ara kayıtları atla
-        if key in ("seismic_usgs", "seismic_afad"):
-            continue
-        total_count += 1
-        if "Sentetik" not in source and "Devre dışı" not in source:
-            real_count += 1
-
-    if total_count == 0:
-        return 0, "Veri kaynağı bulunamadı"
-
-    pct = round(real_count / total_count * 100)
-    return pct, f"{real_count}/{total_count} katman gerçek veri ile destekleniyor"
+    main = {k: v for k, v in data_sources.items() if k not in ("seismic_usgs", "seismic_afad")}
+    ok = sum("Alınamadı" not in v for v in main.values())
+    pct = round(ok / len(main) * 100) if pct is None else pct
+    return pct, f"{ok}/{len(main)} katman için veri alındı; tahmine dayalı katmanlar puanı düşürür"
 
 
 def _dominant_factor(layer_costs, weights):
@@ -112,7 +100,8 @@ def _dominant_factor(layer_costs, weights):
 
 # ─── ANA XAI FONKSİYONLARI ──────────────────────────────────
 
-def explain_route_selection(route, layers, weights, data_sources, season_info=None):
+def explain_route_selection(route, layers, weights, data_sources, season_info=None,
+                            confidence_score=None):
     """
     Rota seçiminin gerekçesini açıklar.
     'Neden bu rota?' sorusuna cevap verir.
@@ -153,7 +142,7 @@ def explain_route_selection(route, layers, weights, data_sources, season_info=No
     # ═══════════════════════════════════════════
     # 4. VERİ GÜVENİLİRLİK RAPORU
     # ═══════════════════════════════════════════
-    confidence_pct, confidence_text = _confidence_level(data_sources)
+    confidence_pct, confidence_text = _confidence_level(data_sources, confidence_score)
     confidence = {
         "percentage": confidence_pct,
         "text": confidence_text,
@@ -195,42 +184,25 @@ def _generate_route_summary(risk_score, distance_km, max_slope, cost_tl,
     level = _risk_level_tr(risk_score)
     emoji = _risk_emoji(risk_score)
 
-    # Eğim analizi
-    slope_comment = ""
-    if max_slope > 15:
-        slope_comment = f"Güzergah boyunca maksimum eğim %{max_slope} olup, KGM standardı (%8) aşıldığından viyadük veya tünel yapısı gerekebilir. "
-    elif max_slope > 8:
-        slope_comment = f"Maks eğim %{max_slope} ile KGM sınırının (%8) üzerindedir, yol genişletme ve kazı-dolgu planlanmalıdır. "
-    elif max_slope > 4:
-        slope_comment = f"Maks eğim %{max_slope} ile kabul edilebilir seviyededir. "
+    if max_slope > 8:
+        slope_comment = (f"Uçlar arasındaki kot farkı nedeniyle yol eğimi %{max_slope}'e çıkıyor; "
+                         "ara durak ekleyerek güzergâhı uzatmak eğimi düşürür. ")
+    elif max_slope > 5:
+        slope_comment = f"Yolun boyuna eğimi en çok %{max_slope}; uzun rampalarda ağır taşıtlar yavaşlar. "
     else:
-        slope_comment = f"Maks eğim %{max_slope} ile oldukça düz bir güzergahtır. "
+        slope_comment = f"Yolun boyuna eğimi en çok %{max_slope}; rahat bir profil. "
+    elev_comment = f"Toplam tırmanma {total_ascent:.0f} m, iniş {total_descent:.0f} m. "
 
-    # Yükseklik analizi
-    elev_comment = ""
-    if total_ascent > 1000:
-        elev_comment = f"Toplam {total_ascent:.0f}m tırmanma ve {total_descent:.0f}m iniş ile zorlu bir arazi profili söz konusu. "
-    elif total_ascent > 500:
-        elev_comment = f"Toplam {total_ascent:.0f}m tırmanma mesafesi orta düzeyde. "
-    else:
-        elev_comment = f"Yükseklik değişimi ({total_ascent:.0f}m tırmanma) nispeten düşük. "
-
-    summary = (
-        f"{emoji} Bu güzergah, {distance_km:.1f} km uzunluğunda olup genel risk seviyesi "
-        f"**{level}** ({risk_score}/100) olarak değerlendirilmiştir. "
-        f"\n\n"
-        f"AI sistemi, 6 farklı coğrafi katmanı (eğim, sismik risk, zemin, hidroloji, "
-        f"bitki örtüsü ve yerleşim) ağırlıklı olarak birleştirerek bu rotayı optimize etmiştir. "
-        f"En belirleyici faktör **{dominant_name}** olmuştur."
-        f"\n\n"
-        f"{slope_comment}{elev_comment}"
-        f"\n\n"
-        f"Tahmini inşaat maliyeti {cost_tl} Milyon ₺ olarak hesaplanmıştır. "
-        f"Bu rakam KGM 2024/2025 Birim Fiyat Kitabı'na dayalıdır ve arazi "
-        f"zorluk çarpanı ({risk_score}/100 risk skoru) ile ağırlıklandırılmıştır."
+    return (
+        f"{emoji} Güzergâh **{distance_km:.1f} km** uzunluğunda; genel risk seviyesi **{level}** "
+        f"({risk_score}/100).\n\n"
+        f"Yol bulucu her hareketin yaşam döngüsü maliyetini (inşaat, toprak işi, köprü/tünel, "
+        f"kamulaştırma, doğal risk, taşıt işletme gideri) toplayıp en ucuz koridoru seçti. "
+        f"Risk katmanları içinde en belirleyici olan **{dominant_name}**.\n\n"
+        f"{slope_comment}{elev_comment}\n\n"
+        f"Tahmini yatırım **{cost_tl} Milyon ₺**; tasarımdan çıkan metrajların birim fiyatlarla "
+        f"çarpımıdır. Ön fizibilite düzeyindedir, kesin keşif yerine geçmez."
     )
-
-    return summary
 
 
 def _generate_factor_analysis(layer_costs, weights, data_sources):
@@ -288,7 +260,7 @@ def _get_layer_comment(key, score, avg):
         "slope": {
             "low": "Arazi düz ve yol yapımına çok uygun. Minimum kazı-dolgu gerekecek.",
             "mid": "Orta düzeyde eğimli arazi. İstinat duvarları ve şev düzenleme gerekebilir.",
-            "high": "Dik yamaçlar nedeniyle viyadük, tünel veya büyük çaplı kazı-dolgu zorunlu. KGM maks eğim standardı (%8) aşılıyor."
+            "high": "Dik yamaçlar; büyük kazı-dolgu, viyadük veya tünel ihtiyacı doğurur. "
         },
         "seismic": {
             "low": "Bölge sismik açıdan sakin. Standart deprem yönetmeliğine uygun inşaat yeterli.",
@@ -327,274 +299,95 @@ def _get_layer_comment(key, score, avg):
 
 
 def _generate_decision_tree(route, layer_costs, weights, season_info):
-    """
-    AI'ın adım adım karar sürecini açıklar.
-    Her adım neden yapıldığını anlatır.
-    """
-    decisions = []
-    risk_score = route.get("risk_score", 0)
-    distance_km = route.get("distance_km", 0)
+    """Motorun izlediği adımlar ve bu güzergâhtaki sonuçları."""
+    d = route.get("design_summary", {})
+    risk = route.get("risk_score", 0)
+    out = []
 
-    # 1. Veri toplama kararı
-    decisions.append({
-        "step": 1,
-        "title": "Coğrafi Verilerin Toplanması",
-        "icon": "satellite_alt",
-        "description": (
-            "Başlangıç ve bitiş noktaları arasındaki bölge için 6 farklı veri kaynağından "
-            "gerçek zamanlı coğrafi bilgiler toplandı: NASA SRTM uydu yükseklik verileri, "
-            "OpenStreetMap altyapı bilgileri, USGS ve AFAD deprem katalogları, NASA FIRMS "
-            "yangın tespiti ve CORINE arazi sınıflandırması."
-        ),
-        "reasoning": "Gerçek dünya verilerini kullanarak en doğru ve güvenilir analiz sağlanır. Sentetik veri yerine uydu ve saha verileri tercih edilir.",
-        "type": "info"
-    })
+    def add(title, icon, desc, why, kind="info"):
+        out.append({"step": len(out) + 1, "title": title, "icon": icon, "description": desc,
+                    "reasoning": why, "type": kind})
 
-    # 2. Maliyet grid'i oluşturma kararı
-    weight_desc = ", ".join([
-        f"{LAYER_NAMES_TR.get(k, k)}: %{v}"
-        for k, v in sorted(weights.items(), key=lambda x: x[1], reverse=True)
-        if k != "elevation"
-    ])
-    decisions.append({
-        "step": 2,
-        "title": "Ağırlıklı Maliyet Matrisi Oluşturma",
-        "icon": "grid_on",
-        "description": (
-            f"Her katman belirli bir ağırlıkla birleştirildi: {weight_desc}. "
-            f"Bu ağırlıklar, mühendislik deneyimi ve KGM standartlarına göre belirlenmiştir. "
-            f"Yüksek ağırlıklı katmanlar, rota seçiminde daha fazla etkiye sahiptir."
-        ),
-        "reasoning": (
-            "Eğim ve sismik risk en yüksek ağırlığa sahiptir çünkü bu faktörler "
-            "hem inşaat maliyetini hem de güvenliği doğrudan etkiler. "
-            "Bitki örtüsü en düşük ağırlıktadır çünkü ağaçlandırma telafi edilebilirken, "
-            "bir deprem veya heyelan telafi edilemez."
-        ),
-        "type": "info"
-    })
-
-    # 3. A* Pathfinding kararı
-    decisions.append({
-        "step": 3,
-        "title": "Yükseklik-Duyarlı Optimal Yol Hesabı (A*)",
-        "icon": "route",
-        "description": (
-            f"A* algoritması, oluşturulan maliyet matrisi üzerinde çalıştırılarak "
-            f"en düşük toplam maliyetli güzergah bulundu. Algoritma yükseklik farklarını, "
-            f"KGM maks eğim standardını (%8), yön değiştirme cezalarını ve izohips "
-            f"takibini dikkate aldı."
-        ),
-        "reasoning": (
-            "A* algoritması, Dijkstra'ya göre daha verimlidir çünkü hedefe olan tahmini "
-            "mesafeyi (heuristic) kullanarak arama alanını daraltır. Bu sayede "
-            f"{distance_km:.1f} km'lik güzergah, binlerce alternatif arasından seçilmiştir."
-        ),
-        "type": "success" if risk_score < 50 else "warning"
-    })
-
-    # 4. Eğim analizi kararı
-    max_slope = route.get("max_slope_pct", 0)
-    if max_slope > 8:
-        decisions.append({
-            "step": 4,
-            "title": "Eğim Sınırı Müdahalesi",
-            "icon": "terrain",
-            "description": (
-                f"Güzergahtaki maks eğim %{max_slope} olarak tespit edildi. "
-                f"KGM karayolu standardı %8'dir. Algoritma, dik bölgelerden kaçınmak için "
-                f"ağır ceza (penalizasyon) uygulayarak alternatif yolları tercih etti."
-            ),
-            "reasoning": (
-                "%8'den dik eğimler hem sürüş güvenliğini tehdit eder hem de inşaat "
-                "maliyetini kat kat artırır (viyadük, tünel ihtiyacı). Algoritma bu "
-                "bölgeleri mümkün olduğunca atlamaya çalıştı, ancak coğrafya bazı "
-                "kaçınılmaz geçişleri zorunlu kıldı."
-            ),
-            "type": "warning"
-        })
-    else:
-        decisions.append({
-            "step": 4,
-            "title": "Eğim Uygunluk Onayı",
-            "icon": "check_circle",
-            "description": (
-                f"Güzergahtaki maks eğim %{max_slope} olup KGM standardının (%8) altındadır. "
-                f"Viyadük veya tünel ihtiyacı bulunmamaktadır."
-            ),
-            "reasoning": "Düşük eğimli güzergah hem daha güvenli hem de daha ekonomiktir.",
-            "type": "success"
-        })
-
-    # 5. Risk değerlendirmesi
-    decisions.append({
-        "step": 5,
-        "title": "Bütünleşik Risk Değerlendirmesi",
-        "icon": "shield",
-        "description": (
-            f"Tüm katman verileri birleştirilerek toplam risk skoru **{risk_score}/100** "
-            f"olarak hesaplandı. Bu skor, rota boyunca karşılaşılan tüm tehlikelerin "
-            f"ağırlıklı ortalamasıdır."
-        ),
-        "reasoning": (
-            f"Risk skoru, her katmanın rota boyunca gerçek ortalamasını alır ve sistemin "
-            f"kendine atadığı ağırlıklarla çarpar. Örneğin sismik riskin ortalaması 0.4 "
-            f"ve ağırlığı %25 ise, toplam riske %10 katkı yapar."
-        ),
-        "type": "success" if risk_score < 40 else ("warning" if risk_score < 65 else "danger")
-    })
-
-    # 6. Mevsimsel etki
+    add("Coğrafi Verilerin Toplanması", "satellite_alt",
+        "Yükseklik modeli, OpenStreetMap (yol, akarsu, yerleşim, arazi örtüsü), deprem katalogları "
+        "ve NASA FIRMS yangın verisi indirildi.",
+        "Alınamayan kaynak olursa Veri Kaynakları panelinde açıkça belirtilir; yerine rastgele veri konmaz.")
+    add("Maliyet Yüzeyi", "grid_on",
+        "Her hücre için yeni yol ve mevcut yolu iyileştirme maliyeti (M₺/km) hesaplandı.",
+        "Eğimli yamaçta hafriyat, suda köprü, yerleşimde kamulaştırma bedeli maliyeti yükseltir; "
+        "yasak bölgeler tamamen kapatılır.")
+    add("Koridor Araması (A*)", "route",
+        f"En düşük yaşam döngüsü maliyetli koridor bulundu; "
+        f"%{round(route.get('road_usage_ratio', 0) * 100)}'i mevcut yol üzerinde.",
+        "Arama yön bilgisini de taşır; böylece keskin dönüş ve kavşak maliyetleri hesaba katılır.",
+        "success")
+    add("Yatay Geometri", "gesture",
+        f"{d.get('curves', 0)} kurp klotoid–daire–klotoid olarak tasarlandı; en küçük yarıçap "
+        f"{d.get('min_radius') or '—'} m, tasarım hızı {d.get('design_speed', '—')} km/sa.",
+        "Haritada gördüğünüz çizgi tasarlanan eksenin kendisidir; metraj ve CAD çıktıları da ondan üretilir.",
+        "warning" if d.get("radius_violations") else "success")
+    add("Düşey Geometri", "terrain",
+        f"Kırmızı kot doğrusal programlama ile optimize edildi: en büyük eğim "
+        f"%{route.get('max_slope_pct', 0)} (sınır %{d.get('grade_limit', '—')}), arazide en dik eğim "
+        f"%{route.get('terrain_max_slope_pct', '—')}.",
+        "Yarma, dolgu, viyadük ve tünel maliyetleri birlikte en aza indirilir; eğim ve düşey kurp "
+        "koşulları çözümün içindedir.", "warning" if d.get("grade_violation") else "success")
+    if d.get("structures"):
+        add("Sanat Yapıları", "architecture", d["structures"],
+            "Köprüler akarsu kesişimlerinden, viyadük ve tüneller kırmızı kot ile arazi farkından belirlenir.")
+    add("Risk Değerlendirmesi", "shield", f"Güzergâh boyunca birleşik risk skoru **{risk}/100**.",
+        "Katmanların eksen üzerindeki değerlerinin ağırlıklı birleşimidir; en kötü kesimler ayrıca hesaba katılır.",
+        "success" if risk < 40 else "warning" if risk < 65 else "danger")
     if season_info:
-        season_label = season_info.get("label", "")
-        season_icon = season_info.get("icon", "🌤️")
-        negatives = season_info.get("negative", [])
-        positives = season_info.get("positive", [])
-
-        neg_text = " | ".join(negatives[:2]) if negatives else "Bilinen olumsuz etki yok"
-        pos_text = " | ".join(positives[:2]) if positives else "Bilinen olumlu etki yok"
-
-        decisions.append({
-            "step": 6,
-            "title": f"Mevsimsel Etki Değerlendirmesi ({season_label})",
-            "icon": "calendar_month",
-            "description": (
-                f"{season_icon} {season_label} mevsiminin etkisi değerlendirildi. "
-                f"Olumsuz: {neg_text}. Olumlu: {pos_text}."
-            ),
-            "reasoning": (
-                "Mevsimsel çarpanar, kış aylarında hidroloji ve zemin riskini artırırken "
-                "yaz aylarında azaltır. Bu çarpanlar, riskin dönemsel değişimini yansıtır."
-            ),
-            "type": "info"
-        })
-
-    # 7. Geometrik yumuşatma
-    decisions.append({
-        "step": len(decisions) + 1,
-        "title": "Geometrik Rota Yumuşatma (Chaikin)",
-        "icon": "gesture",
-        "description": (
-            "Grid tabanlı A* algoritmasının ürettiği zikzaklı yol, Chaikin Corner Cutting "
-            "algoritması ile gerçekçi mühendislik eğrilerine dönüştürüldü."
-        ),
-        "reasoning": (
-            "Doğada ve mühendislikte keskin açılar yerine yumuşak kıvrımlar tercih edilir. "
-            "Chaikin algoritması her köşeyi 1/4 ve 3/4 noktalarından keserek pürüzsüz bezier "
-            "benzeri eğriler üretir. Bu işlem rotanın görsel kalitesini artırır ve gerçek "
-            "yol formuna yaklaştırır."
-        ),
-        "type": "info"
-    })
-
-    return decisions
+        add(f"Mevsim Etkisi ({season_info.get('label', '')})", "calendar_month",
+            " | ".join(season_info.get("negative", [])[:2]) or "Belirgin olumsuz etki yok",
+            "Mevsim çarpanları zemin, su ve bitki örtüsü riskine uygulanır.")
+    return out
 
 
 def _explain_data_sources(data_sources):
-    """Her veri kaynağı için güvenilirlik açıklaması üretir."""
-    if not data_sources:
-        return []
-
-    explanations = []
-    for key, source in data_sources.items():
-        # Ara kayıtları atla
+    """Kaynak bazında güvenilirlik."""
+    out = []
+    for key, source in (data_sources or {}).items():
         if key in ("seismic_usgs", "seismic_afad"):
             continue
-
-        name = LAYER_NAMES_TR.get(key, key.replace("_", " ").title())
-        is_real = "Sentetik" not in source and "Devre dışı" not in source
-
-        if is_real:
-            reliability = "Yüksek"
-            rel_class = "high"
-            detail = f"Bu katman, {source} kaynağından gerçek zamanlı olarak çekilmiştir. Verinin doğruluğu uydu sensör kalibrasyonu ile garanti altındadır."
-        elif "Devre dışı" in source:
-            reliability = "Devre dışı"
-            rel_class = "disabled"
-            detail = f"Bu katman için veri kaynağına erişilemedi. Sonuçlar bu katman olmadan hesaplandı."
+        if "Alınamadı" in source:
+            rel, cls, det = "Alınamadı", "disabled", "Servise ulaşılamadı; katman güzergâh seçimini etkilemedi."
+        elif "tahmin" in source:
+            rel, cls, det = "Orta (tahmin)", "low", "Ölçüm değil, diğer katmanlardan türetilmiş ön tahmindir."
         else:
-            reliability = "Düşük (Sentetik)"
-            rel_class = "low"
-            detail = f"Bu katman için gerçek veri alınamadı, algoritmik olarak üretilmiş sentetik veri kullanıdı. Sonuçlar yaklaşık değerlerdir."
-
-        explanations.append({
-            "key": key,
-            "name": name,
-            "source": source,
-            "reliability": reliability,
-            "reliability_class": rel_class,
-            "detail": detail
-        })
-
-    return explanations
+            rel, cls, det = "Yüksek", "high", "Açık veri kaynağından bu analiz için alındı."
+        out.append({"key": key, "name": LAYER_NAMES_TR.get(key, key.replace("_", " ").title()),
+                    "source": source, "reliability": rel, "reliability_class": cls, "detail": det})
+    return out
 
 
 def _explain_cost(route, layer_costs):
-    """Maliyet hesaplamasının mantıksal gerekçesini üretir (KGM birim fiyat tabanlı)."""
-    risk_score = route.get("risk_score", 0)
-    distance_km = route.get("distance_km", 0)
-    cost_tl = route.get("cost_million_tl", 0)
-    max_slope = route.get("max_slope_pct", 0)
-    road_usage = route.get("road_usage_ratio", 0)
-    on_road_km = route.get("on_road_km", 0)
-    off_road_km = route.get("off_road_km", 0)
-
-    explanations = []
-
-    # Temel maliyet açıklaması
-    explanations.append({
-        "title": "KGM 2026 Birim Fiyat Cetveli",
-        "icon": "calculate",
-        "text": (
-            f"Maliyet, KGM Birim Fiyat Cetveli'ne göre hesaplanmıştır. "
-            f"Rehabilitasyon (mevcut yol): 5.8 M₺/km (Poz 04.xxx), "
-            f"Yeni inşaat: 40.7 M₺/km (Poz 04.xxx). "
-            f"Yapay zorluk çarpanı kullanılmamıştır."
-        ),
-    })
-
-    # Yol kullanım oranı
-    if road_usage > 0:
-        explanations.append({
-            "title": "Mevcut Yol Kullanım Oranı",
-            "icon": "road",
-            "text": (
-                f"Güzergahın **%{round(road_usage*100)}'i** mevcut yol üzerindedir "
-                f"({on_road_km:.1f} km rehab + {off_road_km:.1f} km yeni inşaat). "
-                f"Mevcut yol kullanımı maliyeti 7 kat düşürmektedir (5.8 vs 40.7 M₺/km)."
-            ),
-        })
-
-    # Eğim etkisi
-    if max_slope > 8:
-        explanations.append({
-            "title": "Eğim Kaynaklı Ek Maliyet",
-            "icon": "trending_up",
-            "text": (
-                f"Maks eğim %{max_slope} ile KGM standardını (%8) aştığından, "
-                f"tünel (180 M₺/km) veya derin yarma/dolgu (18 M₺/km ek) kalemleri devreye girdi."
-            ),
-        })
-
-    # Sonuç
-    per_km = cost_tl / distance_km if distance_km > 0 else 0
-    explanations.append({
-        "title": "Toplam Maliyet",
-        "icon": "payments",
-        "text": (
-            f"**{distance_km:.1f} km** → Toplam: **{cost_tl} Milyon ₺** "
-            f"(km başına {per_km:.1f} M₺)."
-        ),
-    })
-
-    return explanations
+    """Maliyetin nereden geldiği: en büyük kalemler ve mevcut yol etkisi."""
+    cost = route.get("cost_data", {})
+    total = cost.get("grand_total") or route.get("cost_million_tl", 0)
+    out = [{"title": "Yöntem", "icon": "calculate",
+            "text": "Kalemler, tasarımdan ölçülen miktarların (m³, m², ha, m) birim fiyatlarla çarpımıdır; "
+                    "toplam, kalemlerin toplamına eşittir."}]
+    top = sorted(cost.get("items", []), key=lambda i: -i["total"])[:3]
+    if top and total:
+        out.append({"title": "En Büyük Kalemler", "icon": "bar_chart",
+                    "text": " · ".join(f"**{i['name']}** {i['total']} M₺ (%{i['total'] / total * 100:.0f})" for i in top)})
+    if route.get("road_usage_ratio", 0) > 0.02:
+        out.append({"title": "Mevcut Yol Kullanımı", "icon": "add_road",
+                    "text": f"{route.get('on_road_km', 0):.1f} km mevcut yol iyileştirilecek, "
+                            f"{route.get('off_road_km', 0):.1f} km yeni yol yapılacak."})
+    km = route.get("distance_km", 0)
+    if km:
+        out.append({"title": "Toplam", "icon": "payments",
+                    "text": f"**{km:.1f} km** → **{total} Milyon ₺** (km başına {total / km:.1f} M₺)."})
+    return out
 
 
 def _generate_suggestions(route, layer_costs, weights, season_info):
     """AI'ın iyileştirme önerilerini üretir."""
     suggestions = []
     risk_score = route.get("risk_score", 0)
-    max_slope = route.get("max_slope_pct", 0)
 
     # Risk bazlı öneriler
     for key, data in layer_costs.items():

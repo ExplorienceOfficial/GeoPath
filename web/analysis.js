@@ -32,7 +32,7 @@ function renderReport(r){
     });
     h+=`</tbody></table>`;
 
-    h+=`<p class="sec-title"><span class="material-icons-round">donut_large</span>Katman Maliyet Dağılımı</p>`;
+    h+=`<p class="sec-title"><span class="material-icons-round">donut_large</span>Risk Katmanlarının Payı</p>`;
     if(rt.layer_costs){for(const[k,d] of Object.entries(rt.layer_costs)){h+=`<div class="cb-row"><span class="cb-label">${LBL[k]||k}</span><div class="cb-track"><div class="cb-fill" style="width:${d.pct}%;background:${CLR[k]||'#888'}"></div></div><span class="cb-pct">${d.pct.toFixed(1)}%</span></div>`}}
 
     h+=`<div class="summary-box">${rpt.summary}</div>`;
@@ -58,7 +58,7 @@ function renderTech(r){
 
     h+=`<p class="sec-title"><span class="material-icons-round">landscape</span>Eğim Sınıflandırması</p>`;
     const sc=t.slope_classes;
-    [{l:'Düz (<%15)',v:sc.flat,c:'#34d399'},{l:'Hafif (%15-35)',v:sc.gentle,c:'#a3e635'},{l:'Orta (%35-60)',v:sc.moderate,c:'#fbbf24'},{l:'Dik (%60-80)',v:sc.steep,c:'#f97316'},{l:'Çok Dik (>%80)',v:sc.extreme,c:'#f87171'}].forEach(s=>{
+    [{l:'Düz (<%5)',v:sc.flat,c:'#34d399'},{l:'Hafif (%5-12)',v:sc.gentle,c:'#a3e635'},{l:'Orta (%12-25)',v:sc.moderate,c:'#fbbf24'},{l:'Dik (%25-40)',v:sc.steep,c:'#f97316'},{l:'Çok Dik (>%40)',v:sc.extreme,c:'#f87171'}].forEach(s=>{
         h+=`<div class="slope-bar"><span class="slope-bar-lbl">${s.l}</span><div class="slope-bar-track"><div class="slope-bar-fill" style="width:${s.v}%;background:${s.c}"></div></div><span class="cb-pct">${s.v}%</span></div>`;
     });
 
@@ -78,7 +78,7 @@ function renderCost(r){
     h+=`<table class="cost-tbl" id="cost-table"><thead><tr><th>Kalem</th><th style="text-align:right">M₺/km</th><th style="text-align:right">Toplam</th></tr></thead><tbody>`;
     c.items.forEach(i=>{
         let encodedInfo = encodeURIComponent(i.info || '');
-        let infoIcon = i.info ? `<span class="material-icons-round" onclick="showCostInfo('${i.name}', decodeURIComponent('${encodedInfo}'))" style="font-size:14px;color:#94a3b8;cursor:pointer;vertical-align:middle;margin-left:4px;transition:color 0.2s;" onmouseover="this.style.color='var(--blue)'" onmouseout="this.style.color='#94a3b8'">info</span>` : '';
+        let infoIcon = i.info ? `<span class="material-icons-round" onclick="showCostInfo(decodeURIComponent('${encodeURIComponent(i.name)}'), decodeURIComponent('${encodedInfo}'))" style="font-size:14px;color:#94a3b8;cursor:pointer;vertical-align:middle;margin-left:4px;transition:color 0.2s;" onmouseover="this.style.color='var(--blue)'" onmouseout="this.style.color='#94a3b8'">info</span>` : '';
         h+=`<tr data-filter="${i.name.toLowerCase()}"><td>${i.name}${infoIcon}</td><td style="text-align:right">${i.unit}</td><td style="text-align:right">${i.total} M₺</td></tr>`
     });
     h+=`<tr class="tot"><td>GENEL TOPLAM</td><td></td><td style="text-align:right">${c.grand_total} M₺</td></tr></tbody></table>`;
@@ -89,8 +89,8 @@ function renderCost(r){
 function setupFilters(){
     const fRisk=document.getElementById('filter-risk');
     const fCost=document.getElementById('filter-cost');
-    if(fRisk)fRisk.addEventListener('input',()=>filterTable('risk-table',fRisk.value));
-    if(fCost)fCost.addEventListener('input',()=>filterTable('cost-table',fCost.value));
+    if(fRisk)fRisk.oninput=()=>filterTable('risk-table',fRisk.value);
+    if(fCost)fCost.oninput=()=>filterTable('cost-table',fCost.value);
 }
 function filterTable(tableId,query){
     const tbl=document.getElementById(tableId);if(!tbl)return;
@@ -155,3 +155,8 @@ window.showCostInfo = function(name, info) {
     document.getElementById('cim-desc').textContent = info;
     overlay.style.display = 'flex';
 };
+
+document.getElementById('settings-theme-btn')?.addEventListener('click', () => {
+    const r = window._lastAnalysisResult;
+    if (r) setTimeout(() => drawElevChart(r.route.elevation_profile, r.route.dist_profile), 50);
+});

@@ -249,7 +249,9 @@ def get_median_standards(road_type="rural", landscaped=False):
 # GEOMETRİK STANDART KONTROL FONKSİYONLARI
 # ═══════════════════════════════════════════════════════════
 
-def validate_route_geometry(route, layers, bounds, grid_size, road_class="devlet_yolu_2"):
+def validate_route_geometry(route, layers, bounds, grid_size, road_class="devlet_yolu_2",
+                            std=None, design_speed=None, aadt=5000, lanes=2,
+                            min_radius=None, ssd_short=0, climbing=None):
     """
     Güzergah geometrisini KGM 2022 standartlarıyla karşılaştırır.
     
@@ -260,7 +262,7 @@ def validate_route_geometry(route, layers, bounds, grid_size, road_class="devlet
         compliance_score, summary
     }
     """
-    std = ROAD_CLASSES.get(road_class, ROAD_CLASSES["devlet_yolu_2"])
+    std = std or ROAD_CLASSES.get(road_class, ROAD_CLASSES["devlet_yolu_2"])
     violations = []
     warnings = []
     passed = []
@@ -301,7 +303,8 @@ def validate_route_geometry(route, layers, bounds, grid_size, road_class="devlet
         })
 
     # ── 2. KURP YARIÇAPI ANALİZİ ──
-    min_detected_radius = _estimate_min_curve_radius(coords)
+    # Tasarlanan eksenden gelen gerçek yarıçap; yoksa koordinatlardan tahmin edilir.
+    min_detected_radius = min_radius if min_radius else _estimate_min_curve_radius(coords)
     if min_detected_radius is not None:
         if min_detected_radius < std["min_curve_radius_min"]:
             violations.append({
@@ -336,8 +339,8 @@ def validate_route_geometry(route, layers, bounds, grid_size, road_class="devlet
     # ── 3. DURUŞ GÖRÜŞ MESAFESİ (DGM) VE ALGI-TEPKİ ──
     # KGM 2022 Sayfa 32: DGM = 0.278·V·t + V²/(254·[(a/9.81)±G])
     # Standart: t=2.0s, a=3.4 m/s²
-    design_speed = std["design_speed_range"][1]
-    required_sight = _calculate_dgm(design_speed, max_slope_pct)
+    design_speed = design_speed or std["design_speed_range"][1]
+    required_sight = _calculate_dgm(design_speed, -max_slope_pct)  # iniş yönü elverişsizdir
     
     passed.append({
         "code": "GEO-003A",
@@ -346,29 +349,20 @@ def validate_route_geometry(route, layers, bounds, grid_size, road_class="devlet
                   f"{round(_calculate_perception_reaction_distance(design_speed), 1)}m",
     })
 
-    if min_detected_radius and min_detected_radius < 250:
-        estimated_sight = int(min_detected_radius * 0.85)  # Yaklaşık geometrik görüş kısıtı
-        if estimated_sight < required_sight:
-            violations.append({
-                "code": "GEO-003",
-                "severity": "high",
-                "icon": "👁️",
-                "title": "Duruş Görüş Mesafesi (DGM) Yetersiz",
-                "standard": f"KGM 2022 §3.5 — Gereken DGM: {required_sight}m (Eğim %{max_slope_pct})",
-                "measured": f"~{estimated_sight}m (tahmin)",
-                "detail": f"Dar kurp ve eğim sebebiyle duruş görüş mesafesi ({estimated_sight}m) "
-                          f"gerekli DGM değerini ({required_sight}m) karşılamıyor.",
-                "recommendation": "Güzergahta şev kazısı yapılarak görüş açısı genişletilmelidir.",
-            })
-        else:
-            passed.append({
-                "code": "GEO-003",
-                "title": "Duruş Görüş Mesafesi",
-                "detail": f"Tahmini Görüş (~{estimated_sight}m) ≥ Gereken DGM ({required_sight}m) ✓",
-            })
-    
+    if ssd_short:
+        warnings.append({
+            "code": "GEO-003W", "severity": "warning", "icon": "👁️",
+            "title": "Duruş Görüş Mesafesi Yetersiz Kurplar",
+            "standard": f"Gereken DGM: {required_sight:.0f} m ({design_speed} km/sa)",
+            "measured": f"{ssd_short} kurp",
+            "detail": f"{ssd_short} kurpta iç kenardaki engel görüşü kısıtlıyor.",
+            "recommendation": "İç şevde görüş kazısı yapılmalı veya yerel hız sınırı konmalıdır.",
+        })
+    else:
+        passed.append({"code": "GEO-003", "title": "Duruş Görüş Mesafesi",
+                       "detail": f"Bütün kurplarda gereken {required_sight:.0f} m sağlanıyor ✓"})
+
     # ── 3.1 HİZMET SEVİYESİ (LOS) TAHMİNİ ──
-    aadt = 5000  # Default veya UI'dan gelen AADT'ye göre revize edilebilir
     los = _calculate_los(aadt, road_class)
     passed.append({
         "code": "GEO-003B",
@@ -426,7 +420,7 @@ def validate_route_geometry(route, layers, bounds, grid_size, road_class="devlet
     from engine.facilities import evaluate_parking_locations, get_parking_area_frequency
     # evaluate_parking_locations returns a list of suggested stop dicts
     spacing_km = get_parking_area_frequency(aadt)
-    # Koordinatları basit route_points formatına çevir (istasyon hesabı yaklaşık)
+    # Noktaları basit route_points formatına çevir (istasyon hesabı yaklaşık)
     route_points_simple = [
         {"station_km": round(i * distance_km / max(len(coords) - 1, 1), 2),
          "x": c[1], "y": c[0], "long_slope": max_slope_pct, "sight_dist_m": 500}
@@ -443,17 +437,6 @@ def validate_route_geometry(route, layers, bounds, grid_size, road_class="devlet
     # ── 9. GÜVENLİK VE KAÇIŞ RAMPALARI (Phase 7) ──
     from engine.safety_ops import calculate_escape_ramp_design
     if max_slope_pct >= 6.0 and design_speed >= 70:
-        # Tırmanma Şeridi: Eğim %6+ olduğunda KGM kuralı uyarısı
-        warnings.append({
-            "code": "GEO-009W",
-            "severity": "warning",
-            "icon": "🚛",
-            "title": "Tırmanma Şeridi İhtiyacı",
-            "standard": "KGM 2022 §7 — Ağır Taşıt Hız Kaybı",
-            "measured": f"%{max_slope_pct} eğim",
-            "detail": "Kritik eğim sınırı (%6) aşıldığından ağır taşıtlar için ilave tırmanma şeridi tasarlanmalıdır.",
-            "recommendation": "Uzun ve dik inişlerde Kaçış Rampası (minimum 50m) zorunludur.",
-        })
         # Kaçış Rampası uzunluğu (material param, bed_material değil)
         escape = calculate_escape_ramp_design(design_speed, max_slope_pct, material="pea_gravel")
         if escape.get("feasible"):
@@ -463,13 +446,18 @@ def validate_route_geometry(route, layers, bounds, grid_size, road_class="devlet
                 "detail": f"Ağır taşıt fren arızası riskine karşı tavsiye edilen bezelye çakıllı rampa boyu: {escape['required_length_m']}m",
             })
 
+    if climbing:
+        tot = sum(c["length_m"] for c in climbing)
+        warnings.append({
+            "code": "GEO-009W", "severity": "warning", "icon": "🚛", "title": "Tırmanma Şeridi İhtiyacı",
+            "standard": "AASHTO/KGM — ağır taşıtta 15 km/sa hız kaybı", "measured": f"{len(climbing)} rampa, {tot:.0f} m",
+            "detail": "Uzun ve dik rampalarda ağır taşıtlar hız kaybeder.",
+            "recommendation": "Belirtilen rampalara tırmanma şeridi eklenmelidir.",
+        })
+
     # ── 10. KAVŞAKLAR VE OTOYOL RAMPALARI (Phase 10-12) ──
-    from engine.interchanges import evaluate_interchange_spacing, check_lane_balance
-    from engine.intersections import validate_intersection_geometry
-    
     # Eşdüzey Kavşak Genel Uyarıları (Yol sınıfına bağlı limitler)
     if "otoyol" not in road_class.lower():
-        int_val = validate_intersection_geometry(90.0, 3.0)
         passed.append({
             "code": "GEO-010A",
             "title": "Eşdüzey Kavşak Kuralları",
@@ -477,8 +465,6 @@ def validate_route_geometry(route, layers, bounds, grid_size, road_class="devlet
         })
     else:
         # Köprülü Kavşaklar
-        is_urban = "şehir" in std["label"].lower()
-        ic_space = evaluate_interchange_spacing(distance_km, is_urban)
         passed.append({
             "code": "GEO-010B",
             "title": "Köprülü Kavşak Kuralları",

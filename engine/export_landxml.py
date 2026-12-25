@@ -10,7 +10,6 @@ LandXML formatında dışa aktarır.
 Desteklenen Elemanlar:
   - Alignment (Yatay Güzergah)
   - Profile (Düşey Boykesit)
-  - CrossSections (Enkesitler — şablon)
   - CoordGeom (Geometrik Elemanlar)
   
 Referanslar:
@@ -25,200 +24,78 @@ import datetime
 import math
 
 
-def generate_landxml(route, horizontal_alignment, vertical_alignment, 
-                     quality_gate_result=None, road_class="devlet_yolu_2",
-                     project_name="GeoPath Güzergah", designer="GeoPath PRO Engine"):
+def _spiral_pi(e):
+    """Klotoidin iki ucundaki teğetlerin kesişimi (LandXML <PI>)."""
+    a, b = e["start"], e["end"]
+    R = e.get("R_end") or e.get("R_start")
+    th = e["length_m"] / (2 * R)                       # toplam sapma
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    chord, brg = math.hypot(dx, dy), math.atan2(dy, dx)
+    # Kirişin düz uçtaki teğetle açısı ≈ θ/3, eğri uçtakiyle ≈ 2θ/3
+    entry = th / 3 if e["type"] == "spiral_in" else 2 * th / 3
+    t = chord * math.sin(th - entry) / math.sin(th)
+    d = brg - entry * (1 if e["direction"] == "L" else -1)
+    return a[0] + t * math.cos(d), a[1] + t * math.sin(d)
+
+
+def generate_landxml(route, horizontal_alignment, vertical_alignment, quality_gate_result=None,
+                     road_class="devlet_yolu_2", project_name="GeoPath Güzergâh"):
     """
-    Tam LandXML 1.2 dosyası üretir.
-    
-    Returns:
-      str: LandXML dosya içeriği (formatlanmış XML string)
+    LandXML 1.2: yatay eksen (Line/Spiral/Curve) ve kırmızı kot (PVI/ParaCurve).
+    Koordinatlar WGS84/UTM metre, LandXML düzeninde "kuzey doğu" sırasındadır.
     """
+    from engine.geo import UTM
     from engine.kgm_standards import ROAD_CLASSES
+    if not horizontal_alignment or not horizontal_alignment.get("elements"):
+        raise ValueError("Yatay geometri bulunamadı.")
     std = ROAD_CLASSES.get(road_class, ROAD_CLASSES["devlet_yolu_2"])
-    
-    # ── ROOT ──
-    root = ET.Element("LandXML")
-    root.set("xmlns", "http://www.landxml.org/schema/LandXML-1.2")
-    root.set("version", "1.2")
-    root.set("date", datetime.datetime.now().strftime("%Y-%m-%d"))
-    root.set("time", datetime.datetime.now().strftime("%H:%M:%S"))
-    root.set("language", "tr-TR")
-    
-    # ── PROJECT ──
-    project = ET.SubElement(root, "Project")
-    project.set("name", project_name)
-    project.set("desc", f"GeoPath PRO — Otomatik Güzergah Optimizasyonu | {std['label']}")
-    
-    # Feature: Proje meta verileri
-    feature = ET.SubElement(project, "Feature")
-    feature.set("name", "ProjectInfo")
-    _add_property(feature, "Designer", designer)
-    _add_property(feature, "RoadClass", std["label"])
-    _add_property(feature, "RoadClassCode", std.get("code", road_class))
-    _add_property(feature, "DesignSpeed", f"{std['design_speed_range'][1]} km/h")
-    _add_property(feature, "PlatformWidth", f"{std.get('platform_width', 11)}m")
-    _add_property(feature, "GeneratedBy", "GeoPath PRO Engine v2.0")
-    _add_property(feature, "Timestamp", datetime.datetime.now().isoformat())
-    
-    if quality_gate_result:
-        _add_property(feature, "QualityGate", quality_gate_result.get("verdict", "N/A"))
-        _add_property(feature, "QualityScore", str(quality_gate_result.get("score", 0)))
-    
-    # ── UNITS ──
-    units = ET.SubElement(root, "Units")
-    metric = ET.SubElement(units, "Metric")
-    metric.set("linearUnit", "meter")
-    metric.set("areaUnit", "squareMeter")
-    metric.set("volumeUnit", "cubicMeter")
-    metric.set("angularUnit", "decimal degrees")
-    metric.set("directionUnit", "decimal degrees")
-    
-    # ── COORDINATE SYSTEM ──
-    coord_sys = ET.SubElement(root, "CoordinateSystem")
-    coord_sys.set("datum", "WGS84")
-    coord_sys.set("horizontalDatum", "WGS84")
-    coord_sys.set("desc", "WGS 1984 — Geographic Coordinates")
-    
-    # ── ALIGNMENTS ──
-    alignments = ET.SubElement(root, "Alignments")
-    alignments.set("name", "GeoPath Alignments")
-    
-    alignment = ET.SubElement(alignments, "Alignment")
-    alignment.set("name", f"{project_name} — Eksen")
-    alignment.set("length", str(round(route.get("distance_km", 0) * 1000, 1)))
-    alignment.set("staStart", "0+000")
-    alignment.set("desc", f"{std['label']} güzergah ekseni")
-    
-    # ── CoordGeom (Yatay Geometri Elemanları) ──
-    coord_geom = ET.SubElement(alignment, "CoordGeom")
-    
-    coords = route.get("coords", [])
-    
-    if horizontal_alignment and horizontal_alignment.get("elements"):
-        for elem in horizontal_alignment["elements"]:
-            if elem["type"] == "tangent":
-                line = ET.SubElement(coord_geom, "Line")
-                line.set("length", str(elem.get("length_m", 0)))
-                line.set("desc", f"Aliyman {elem.get('start_station_m', 0):.0f}m – {elem.get('end_station_m', 0):.0f}m")
-                
-            elif elem["type"] == "circular_curve":
-                curve = ET.SubElement(coord_geom, "Curve")
-                curve.set("rot", "cw" if elem.get("direction") == "R" else "ccw")
-                curve.set("radius", str(elem.get("R", 0)))
-                curve.set("length", str(elem.get("length_m", 0)))
-                curve.set("desc", f"R={elem.get('R', 0)}m Δ={elem.get('delta_deg', 0)}°")
-                
-                # Center & Start/End (yaklaşık)
-                if elem.get("lat") and elem.get("lng"):
-                    start_pt = ET.SubElement(curve, "Start")
-                    start_pt.text = f"{elem['lat']} {elem['lng']}"
-                    
-            elif elem["type"] in ("spiral_in", "spiral_out"):
-                spiral = ET.SubElement(coord_geom, "Spiral")
-                spiral.set("length", str(elem.get("length_m", 0)))
-                spiral.set("radiusStart", str(elem.get("R_start", "INF") if elem["type"] == "spiral_out" else "INF"))
-                spiral.set("radiusEnd", str(elem.get("R_end", "INF") if elem["type"] == "spiral_in" else "INF"))
-                spiral.set("spiType", "clothoid")
-                spiral.set("desc", f"Klotoid A={elem.get('A', 0)}")
-    else:
-        # Geometri motoru çalışmadıysa ham koordinatları Line olarak yaz
-        for i in range(len(coords) - 1):
-            line = ET.SubElement(coord_geom, "Line")
-            start_pt = ET.SubElement(line, "Start")
-            start_pt.text = f"{coords[i][0]} {coords[i][1]}"
-            end_pt = ET.SubElement(line, "End")
-            end_pt.text = f"{coords[i+1][0]} {coords[i+1][1]}"
-    
-    # ── Profile (Düşey Boykesit) ──
-    if vertical_alignment and vertical_alignment.get("vertical_curves"):
-        prof_align = ET.SubElement(alignment, "Profile")
-        prof_align.set("name", "Boykesit")
-        
-        prof_surf = ET.SubElement(prof_align, "ProfSurf")
-        prof_surf.set("name", "Doğal Arazi")
-        
-        # Düşey kurplar
-        prof_design = ET.SubElement(prof_align, "ProfAlign")
-        prof_design.set("name", "Tasarım Kotu")
-        
-        for vc in vertical_alignment["vertical_curves"]:
-            pvi = ET.SubElement(prof_design, "PVI")
-            pvi.text = f"{vc['station_m']} {vc['elevation_m']}"
-            
-            if vc["type"] == "crest":
-                parab = ET.SubElement(prof_design, "ParaCurve")
-                parab.set("length", str(vc["L_m"]))
-                parab.set("desc", f"Tepe kurbu K={vc['K_used']:.0f}")
-            elif vc["type"] == "sag":
-                parab = ET.SubElement(prof_design, "ParaCurve")
-                parab.set("length", str(vc["L_m"]))
-                parab.set("desc", f"Vadi kurbu K={vc['K_used']:.0f}")
-    
-    # ── CrossSects (Enkesit Şablonu) ──
-    cross_sects = ET.SubElement(root, "CrossSects")
-    cross_sects.set("name", "Tipik Enkesit")
-    
-    # Standart enkesit şablonu
-    template = ET.SubElement(cross_sects, "CrossSect")
-    template.set("sta", "0+000")
-    template.set("name", f"{std['label']} Tipik Kesit")
-    
-    design_cross = ET.SubElement(template, "DesignCrossSectSurf")
-    design_cross.set("name", "Platform")
-    
-    # Platform genişliği
-    lane_w = std.get("lane_width", 3.5)
-    shoulder_w = std.get("shoulder_width", 1.5)
-    median_w = std.get("median_width", 0)
-    
-    # Sol banket → Sol şerit → (Refüj) → Sağ şerit → Sağ banket
-    offset = 0
-    points = []
-    
-    # Sol banket
-    points.append((-shoulder_w - lane_w - (median_w/2 if median_w > 0 else 0), 0))
-    # Sol şerit dış kenar
-    points.append((-lane_w - (median_w/2 if median_w > 0 else 0), 0))
-    
-    if median_w > 0:
-        # Refüj
-        points.append((-median_w/2, 0.15))  # Refüj yükseltisi
-        points.append((median_w/2, 0.15))
-    else:
-        points.append((0, 0))  # Eksen
-    
-    # Sağ şerit dış kenar
-    points.append((lane_w + (median_w/2 if median_w > 0 else 0), 0))
-    # Sağ banket
-    points.append((shoulder_w + lane_w + (median_w/2 if median_w > 0 else 0), 0))
-    
-    for pt in points:
-        cross_pt = ET.SubElement(design_cross, "CrossSectPnt")
-        cross_pt.text = f"{pt[0]} {pt[1]}"
-    
-    # ── GeoPath Quality Gate Feature ──
-    if quality_gate_result:
-        qg_feature = ET.SubElement(root, "Feature")
-        qg_feature.set("name", "GeoPathQualityGate")
-        _add_property(qg_feature, "Verdict", quality_gate_result.get("verdict", "N/A"))
-        _add_property(qg_feature, "Score", str(quality_gate_result.get("score", 0)))
-        _add_property(qg_feature, "Publishable", str(quality_gate_result.get("publishable", False)))
-        _add_property(qg_feature, "Blockers", str(len(quality_gate_result.get("blockers", []))))
-        _add_property(qg_feature, "Majors", str(len(quality_gate_result.get("majors", []))))
-        _add_property(qg_feature, "Summary", quality_gate_result.get("summary", ""))
-    
-    # ── XML Formatla ──
-    xml_str = ET.tostring(root, encoding="unicode", method="xml")
-    dom = minidom.parseString(xml_str)
-    return dom.toprettyxml(indent="  ", encoding=None)
+    utm = UTM.for_points(route["coords"])
+    now = datetime.datetime.now()
+    f = lambda v: f"{v:.4f}"
+    ne = lambda p: f"{p[1]:.4f} {p[0]:.4f}"
 
-
-def _add_property(parent, name, value):
-    """LandXML Feature'a Property ekler."""
-    prop = ET.SubElement(parent, "Property")
-    prop.set("label", name)
-    prop.set("value", str(value))
+    def sub(parent, tag, text=None, **attrs):
+        el = ET.SubElement(parent, tag, {k: str(v) for k, v in attrs.items()})
+        el.text = text
+        return el
+    root = ET.Element("LandXML", {"xmlns": "http://www.landxml.org/schema/LandXML-1.2", "version": "1.2",
+                                  "date": now.strftime("%Y-%m-%d"), "time": now.strftime("%H:%M:%S"),
+                                  "language": "Turkish", "readOnly": "false"})
+    sub(sub(root, "Units"), "Metric", linearUnit="meter", areaUnit="squareMeter", volumeUnit="cubicMeter",
+        temperatureUnit="celsius", pressureUnit="milliBars", angularUnit="decimal degrees",
+        directionUnit="decimal degrees")
+    sub(root, "CoordinateSystem", desc=f"WGS 84 / UTM zone {utm.zone}N", epsgCode=utm.epsg)
+    sub(root, "Project", name=project_name, desc=f"{std['label']} — ön fizibilite")
+    sub(root, "Application", name="GeoPath PRO", version="3.1", manufacturer="Explorience Co.")
+    L = horizontal_alignment["elements"][-1]["end_station_m"]
+    al = sub(sub(root, "Alignments"), "Alignment", name="Eksen", length=f(L), staStart="0.0000",
+             desc=std["label"])
+    cg = sub(al, "CoordGeom")
+    for e in horizontal_alignment["elements"]:
+        a, b, ln, sta = e["start"], e["end"], f(e["length_m"]), f(e["start_station_m"])
+        if e["type"] == "tangent":
+            el, mid = sub(cg, "Line", length=ln, staStart=sta), None
+        else:
+            rot = "cw" if e["direction"] == "R" else "ccw"
+            if e["type"] == "circular_curve":
+                el = sub(cg, "Curve", rot=rot, crvType="arc", radius=f(e["R"]), length=ln, staStart=sta)
+                mid = ("Center", e["center"])
+            else:
+                rs, re_ = ("INF", f(e["R_end"])) if e["type"] == "spiral_in" else (f(e["R_start"]), "INF")
+                el = sub(cg, "Spiral", length=ln, radiusStart=rs, radiusEnd=re_, rot=rot, spiType="clothoid",
+                         staStart=sta)
+                mid = ("PI", _spiral_pi(e))
+        sub(el, "Start", ne(a))
+        if mid:
+            sub(el, mid[0], ne(mid[1]))
+        sub(el, "End", ne(b))
+    if vertical_alignment and "start_elevation_m" in vertical_alignment:
+        pa = sub(sub(al, "Profile", name="Boykesit"), "ProfAlign", name="Kırmızı Kot")
+        sub(pa, "PVI", f"{0:.4f} {vertical_alignment['start_elevation_m']:.4f}")
+        for v in vertical_alignment["vertical_curves"]:
+            sub(pa, "ParaCurve", f"{v['station_m']:.4f} {v['elevation_m']:.4f}", length=f(v["L_m"]))
+        sub(pa, "PVI", f"{L:.4f} {vertical_alignment['end_elevation_m']:.4f}")
+    return minidom.parseString(ET.tostring(root, encoding="unicode")).toprettyxml(indent="  ")
 
 
 def generate_station_report(route, horizontal_alignment, vertical_alignment, 
@@ -282,7 +159,9 @@ def generate_station_report(route, horizontal_alignment, vertical_alignment,
             delta = f"{elem.get('delta_deg', '')}" if elem["type"] == "circular_curve" else ""
             e = f"{elem.get('e_pct', '')}" if elem["type"] == "circular_curve" else ""
             A = f"{elem.get('A', '')}" if "spiral" in elem["type"] else ""
-            status = "✓" if elem["type"] != "circular_curve" or True else "✗"
+            status = ""
+            if elem["type"] == "circular_curve":
+                status = "✓" if elem["R"] >= std["min_curve_radius_min"] * 0.995 else "✗"
             
             lines.append(f"  {sta:<15} {etype:<18} {length:<10} {R:<10} {delta:<10} {e:<8} {A:<8} {status:<10}")
     
@@ -316,7 +195,7 @@ def generate_station_report(route, horizontal_alignment, vertical_alignment,
         lines.append(f"  Denge:        {cf.get('balance_m3', 0):>12,.0f} m³ ({cf.get('balance_status', '')})")
     
     lines.append(f"\n{'=' * 80}")
-    lines.append(f"  Rapor sonu — GeoPath PRO Engine v2.0")
+    lines.append(f"  Rapor sonu — GeoPath PRO v3.1")
     lines.append(f"  NOT: Bu rapor 'Gelişmiş Koridor Optimizasyonu' çıktısıdır.")
     lines.append(f"  Nihai proje geometrisi için Civil3D/NetCAD üzerinde detaylı tasarım gereklidir.")
     lines.append(f"{'=' * 80}")

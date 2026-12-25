@@ -53,13 +53,7 @@ def calculate_landslide_risk(layers, season_info=None):
     # Mevsimsel çarpan (ilkbahar ve sonbahar heyelan riskini artırır)
     season_mult = 1.0
     if season_info:
-        label = season_info.get("label", "").lower()
-        if "ilkbahar" in label or "spring" in label:
-            season_mult = 1.4
-        elif "sonbahar" in label or "autumn" in label:
-            season_mult = 1.3
-        elif "kış" in label or "winter" in label:
-            season_mult = 1.1
+        season_mult = {"spring": 1.4, "autumn": 1.3, "winter": 1.1}.get(season_info.get("key"), 1.0)
 
     landslide_grid = np.clip(landslide_grid * season_mult, 0, 1)
 
@@ -101,9 +95,22 @@ def calculate_landslide_risk(layers, season_info=None):
     }
 
 
+def route_landslide_stats(values, sta, season_multiplier=1.0):
+    """Eksen üzerindeki heyelan duyarlılığı (0–1) dizisinden istatistik ve riskli kesimler."""
+    from engine.geo import runs
+    v = np.asarray(values, float)
+    zones = [(float(sta[a]), float(sta[b]), float(v[a:b + 1].mean()))
+             for a, b in runs(v > 0.5) if sta[b] - sta[a] >= 80]
+    return {"mean_risk": round(float(v.mean()), 3), "max_risk": round(float(v.max()), 3),
+            "high_risk_pct": round(float((v > 0.5).mean() * 100), 1),
+            "very_high_risk_pct": round(float((v > 0.7).mean() * 100), 1),
+            "critical_zones": len(zones), "season_multiplier": season_multiplier}, zones
+
+
 def landslide_report_text(stats):
     """Heyelan istatistiklerinden Türkçe rapor metni üretir."""
-    risk = stats["mean_risk"] * 100
+    # Ortalama tek başına yerel tehlikeyi gizler; en kötü kesim de hesaba katılır.
+    risk = (0.6 * stats["mean_risk"] + 0.4 * stats["max_risk"]) * 100
     high = stats["high_risk_pct"]
     zones = stats["critical_zones"]
 
@@ -133,5 +140,5 @@ def landslide_report_text(stats):
         "emoji": emoji,
         "score": round(risk),
         "comment": comment,
-        "detail": f"Bölgenin %{high}'i yüksek heyelan riski taşıyor. {zones} kritik heyelan bölgesi tespit edildi.",
+        "detail": f"Güzergâhın %{high}'i yüksek duyarlılıkta araziden geçiyor. {zones} riskli kesim tespit edildi.",
     }

@@ -46,12 +46,22 @@ const map = L.map('map', {
     maxBoundsViscosity: 1.0,              // Dışarı çıkmayı engelle
     minZoom: 6,
 }).setView([39, 35.5], 6);
+// id="map" olan <div> yüzünden window.map aksi halde DOM öğesini gösterir.
+window.map = map;
+L.control.attribution({ prefix: false, position: 'bottomleft' })
+    .addAttribution('© OpenStreetMap katkıcıları (ODbL) · Uydu © Esri · Arazi © OpenTopoMap (CC-BY-SA)').addTo(map);
+
+// Dış kaynaklı metinleri (OSM adları, dosya öznitelikleri) HTML'e güvenle yazmak için
+function esc(v) {
+    return String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
 
 const tiles = {
-    voyager: L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', { maxZoom: 22 }),
+    voyager: L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxNativeZoom: 19, maxZoom: 22, crossOrigin: true }),
     satellite: L.layerGroup([
-        L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxNativeZoom: 18, maxZoom: 22 }),
-        L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager_only_labels/{z}/{x}/{y}{r}.png', { maxNativeZoom: 19, maxZoom: 22, opacity: 1 })
+        L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxNativeZoom: 18, maxZoom: 22, crossOrigin: true }),
+        L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}', { maxNativeZoom: 18, maxZoom: 22 }),
+        L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}', { maxNativeZoom: 18, maxZoom: 22 })
     ]),
     topo: L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', { maxNativeZoom: 17, maxZoom: 22 })
 };
@@ -81,8 +91,6 @@ let waypointMarkers = [];
 let criticalMarkers = [];
 let criticalClusterGroup = null;
 let isEditMode = false;
-let editableRoute = null;
-let originalRouteCoords = null;
 let wpPickMode = null; // null or {index: number}
 
 window.GEO = { data: null };
@@ -94,10 +102,10 @@ const wpDynamicList = document.getElementById('wp-dynamic-list');
 const wpToolbar = document.getElementById('waypoints-toolbar');
 
 // TOAST
-function toast(m, t = 'inf') {
+function toast(m, t = 'inf', ms = 3200) {
     const c = document.getElementById('toasts'), e = document.createElement('div');
     e.className = 'toast ' + t; e.textContent = m; c.appendChild(e);
-    setTimeout(() => e.remove(), 3200);
+    setTimeout(() => e.remove(), ms);
 }
 
 // ═══════════════════════════════════════════
@@ -136,7 +144,8 @@ const themeSettingsItem = document.getElementById('settings-theme-btn');
 if (themeSettingsItem) {
     themeSettingsItem.addEventListener('click', () => {
         const isL = document.body.classList.contains('light-theme');
-        document.body.className = isL ? 'dark-theme' : 'light-theme';
+        document.body.classList.toggle('dark-theme', isL);
+        document.body.classList.toggle('light-theme', !isL);
         syncThemeSettingsUI();
         toast(isL ? 'Koyu tema' : 'Açık tema');
     });
@@ -269,7 +278,7 @@ function setupAC(inp, sugId, which) {
                 res.forEach(r => {
                     const d = document.createElement('div'); d.className = 'sg-it';
                     const t = r.display.length > 50 ? r.display.substring(0, 50) + '…' : r.display;
-                    d.innerHTML = `<span class="material-icons-round">location_on</span>${t}`;
+                    d.innerHTML = `<span class="material-icons-round">location_on</span>${esc(t)}`;
                     d.addEventListener('click', () => {
                         inp.value = t; sug.classList.remove('vis');
                         if (which === 'start') setStart({ lat: r.lat, lng: r.lng });
@@ -436,7 +445,7 @@ function renderWaypointList() {
         div.innerHTML = `
             <div class="wp-num">${i + 1}</div>
             <div class="wp-field">
-                <input type="text" placeholder="Durak ${i + 1} — adres veya haritadan seç..." value="${lbl}" data-wp-idx="${i}" autocomplete="off">
+                <input type="text" placeholder="Durak ${i + 1} — adres veya haritadan seç..." value="${esc(lbl)}" data-wp-idx="${i}" autocomplete="off">
                 <div class="sugs" id="sug-wp-${i}"></div>
             </div>
             <button class="wp-pick" data-wp-idx="${i}" title="Haritadan seç"><span class="material-icons-round">my_location</span></button>
@@ -479,7 +488,7 @@ function setupWpAC(inp, sugEl, wpIdx) {
                 res.forEach(r => {
                     const d = document.createElement('div'); d.className = 'sg-it';
                     const t = r.display.length > 45 ? r.display.substring(0, 45) + '…' : r.display;
-                    d.innerHTML = `<span class="material-icons-round">location_on</span>${t}`;
+                    d.innerHTML = `<span class="material-icons-round">location_on</span>${esc(t)}`;
                     d.addEventListener('click', () => {
                         inp.value = t;
                         sugEl.classList.remove('vis');
@@ -504,7 +513,7 @@ function renderWaypointChips() {
         const name = wp.label ? (wp.label.length > 15 ? wp.label.substring(0, 15) + '…' : wp.label) : `Durak ${i + 1}`;
         chip.innerHTML = `
             <span class="wp-chip-dot"></span>
-            <span>${name}</span>
+            <span>${esc(name)}</span>
             <button class="wp-chip-remove" title="Kaldır">&times;</button>
         `;
         chip.querySelector('.wp-chip-remove').addEventListener('click', (e) => {
@@ -558,7 +567,7 @@ window.syncSettings = function (type, val) {
 // ═══════════════════════════════════════════
 eel.expose(updateAnalysisProgress);
 function updateAnalysisProgress(msg, pct) {
-    if (anaBtn) {
+    if (anaBtn?.disabled) {   // rota düzenlemesi de ilerleme gönderir; o sırada düğme değişmez
         anaBtn.innerHTML = `<span class="material-icons-round spin">sync</span>Analiz Ediliyor...`;
     }
 
@@ -646,8 +655,8 @@ function renderAIWizard(questions) {
         card.className = 'aiw-q-card';
         card.dataset.qid = q.id;
         card.innerHTML = `
-            <div class="aiw-q-head"><span class="material-icons-round">${q.icon}</span>${q.title}</div>
-            <div class="aiw-q-text">${q.text}</div>
+            <div class="aiw-q-head"><span class="material-icons-round">${q.icon}</span>${esc(q.title)}</div>
+            <div class="aiw-q-text">${esc(q.text)}</div>
             <div class="aiw-options" id="opts-${idx}"></div>
         `;
         const optsDiv = card.querySelector('.aiw-options');
@@ -744,6 +753,7 @@ document.getElementById('damode-cancel-btn')?.addEventListener('click', () => {
 document.getElementById('amode-quick-btn')?.addEventListener('click', () => {
     amodeModal.classList.add('hidden');
     detailedAnalysisParams = null;
+    aiPreferences = {};   // önceki analizin tercihleri taşınmasın
     startAnalysisProcess();
 });
 
@@ -754,6 +764,7 @@ document.getElementById('amode-detailed-btn')?.addEventListener('click', () => {
 
 document.getElementById('damode-start-btn')?.addEventListener('click', () => {
     damodeModal.classList.add('hidden');
+    aiPreferences = {};
 
     // Gather detailed params
     const daContainer = document.getElementById('da-lanes-container');
@@ -763,7 +774,7 @@ document.getElementById('damode-start-btn')?.addEventListener('click', () => {
     detailedAnalysisParams = {
         road_class: document.getElementById('da-road-class').value,
         aadt: parseInt(document.getElementById('da-aadt').value || 5000),
-        speed: parseInt(document.getElementById('da-speed').value || 110),
+        speed: parseInt(document.getElementById('da-speed').value) || null,
         terrain: document.getElementById('da-terrain').value,
         max_slope: parseFloat(document.getElementById('da-max-slope').value || 8),
         lanes: lanesArray, // Artik dizi olarak gidiyor
@@ -817,19 +828,6 @@ async function startAnalysisProcess() {
                 }
             }
 
-            // Strateji yoksa veya atlandıysa marker snapping'i sor
-            const check = await eel.check_marker_optimization(startCoords, endCoords)();
-            // User requested to hide this for now
-            if (false && check && check.suggested) {
-                optData = check;
-                const m = document.getElementById('optimization-modal');
-                const rt = document.getElementById('opt-reason-text');
-                if (m && rt) {
-                    rt.textContent = check.reason;
-                    m.classList.remove('hidden');
-                    return; // Bekle
-                }
-            }
         } catch (e) { console.error("Optimization/Strategy check failed:", e); }
     }
     ignoreOpt = false;
@@ -880,22 +878,9 @@ async function startAnalysisProcess() {
     const season = document.getElementById('season-select')?.value || 'auto';
     const profile = document.getElementById('profile-select')?.value || 'balanced';
     const roadClass = document.getElementById('road-class-select')?.value || 'auto';
-    const slopeLimit = parseFloat(document.getElementById('slope-limit-input')?.value || 8);
+    const slopeLimit = null;   // sınıf ve arazi tipine göre motor belirler (en çok %8)
 
     try {
-        let lanesArray = [2];
-        if (detailedAnalysisParams) {
-            lanesArray = detailedAnalysisParams.lanes;
-        } else {
-            const qaContainer = document.getElementById('qa-lanes-container');
-            if (qaContainer) {
-                const laneSelects = qaContainer.querySelectorAll('.segment-lane-select');
-                if (laneSelects.length > 0) {
-                    lanesArray = Array.from(laneSelects).map(sel => parseInt(sel.value || 2));
-                }
-            }
-        }
-        
         const r = await eel.run_analysis(
             startCoords,
             endCoords,
@@ -903,7 +888,7 @@ async function startAnalysisProcess() {
             season,
             profile,
             roadClass,
-            lanesArray,
+            detailedAnalysisParams?.lanes?.length ? detailedAnalysisParams.lanes : null,
             slopeLimit,
             Object.keys(aiPreferences).length > 0 ? aiPreferences : null,
             detailedAnalysisParams
@@ -914,386 +899,12 @@ async function startAnalysisProcess() {
         if (lo) lo.remove();
 
         if (r.status === 'success') {
-            window.GEO.data = r;
-
-            // Analiz bittiğinde sol ikon çubuğunu görünür yap
-            const iconBar = document.getElementById('icon-bar');
-            if (iconBar) iconBar.style.display = 'flex';
-
-            // Analiz tamamlandığında Özel Veri Yükle butonunu tamamen gizle (artık veri eklenmeyecek)
-            const uploadBtn = document.getElementById('btn-upload-data');
-            if (uploadBtn) {
-                uploadBtn.style.display = 'none';
-            }
-
-            // Draw route — profesyonel yol görünümü (Catmull-Rom Spline ile yumuşatılmış)
-            if (routeLayer) map.removeLayer(routeLayer);
-            if (window.junctionLayerGroup) map.removeLayer(window.junctionLayerGroup);
-            if (window.globalMarkerCluster) map.removeLayer(window.globalMarkerCluster);
-            
-            window.globalMarkerCluster = L.markerClusterGroup({
-                spiderfyOnMaxZoom: true,
-                showCoverageOnHover: false,
-                zoomToBoundsOnClick: true,
-                maxClusterRadius: 35,
-                iconCreateFunction: function(cluster) {
-                    return L.divIcon({
-                        html: `<div class="cluster-icon" style="background:var(--grad1); color:#fff; width:34px; height:34px; border-radius:50%; display:flex; align-items:center; justify-content:center; font-weight:700; box-shadow:0 4px 12px rgba(0,0,0,0.3); border:2px solid #fff;">${cluster.getChildCount()}</div>`,
-                        className: '',
-                        iconSize: L.point(34, 34)
-                    });
-                }
-            });
-            map.addLayer(window.globalMarkerCluster);
-            window.junctionLayerGroup = window.globalMarkerCluster;
-            
-            // ── CATMULL-ROM SPLİNE İNTERPOLASYONU ──
-            // Grid tabanlı A* çıktısını yumuşak, eğrilik-sürekli bir karayolu geometrisine dönüştürür
-            const _catmullRomSpline = (points, numPointsBetween = 6) => {
-                if (points.length < 3) return points;
-                const result = [points[0]];
-                
-                for (let i = 0; i < points.length - 1; i++) {
-                    const p0 = points[Math.max(0, i - 1)];
-                    const p1 = points[i];
-                    const p2 = points[Math.min(points.length - 1, i + 1)];
-                    const p3 = points[Math.min(points.length - 1, i + 2)];
-                    
-                    // Centripetal Catmull-Rom (alpha=0.5) — daha doğal eğrilik
-                    for (let t = 1; t <= numPointsBetween; t++) {
-                        const s = t / numPointsBetween;
-                        const s2 = s * s;
-                        const s3 = s2 * s;
-                        
-                        const lat = 0.5 * (
-                            (2 * p1[0]) +
-                            (-p0[0] + p2[0]) * s +
-                            (2*p0[0] - 5*p1[0] + 4*p2[0] - p3[0]) * s2 +
-                            (-p0[0] + 3*p1[0] - 3*p2[0] + p3[0]) * s3
-                        );
-                        const lng = 0.5 * (
-                            (2 * p1[1]) +
-                            (-p0[1] + p2[1]) * s +
-                            (2*p0[1] - 5*p1[1] + 4*p2[1] - p3[1]) * s2 +
-                            (-p0[1] + 3*p1[1] - 3*p2[1] + p3[1]) * s3
-                        );
-                        result.push([lat, lng]);
-                    }
-                }
-                return result;
-            };
-            
-            // Koordinatları aralıklı örnekle (çok fazla spline noktası olmasın)
-            const _subsample = (coords, maxPoints = 200) => {
-                if (coords.length <= maxPoints) return coords;
-                const step = Math.max(1, Math.floor(coords.length / maxPoints));
-                const sampled = [];
-                for (let i = 0; i < coords.length; i += step) sampled.push(coords[i]);
-                if (sampled[sampled.length-1] !== coords[coords.length-1]) sampled.push(coords[coords.length-1]);
-                return sampled;
-            };
-            
-            // 1) Tüm rotayı TEK BİR SÜREKLİ ÇİZGİ olarak yumuşat
-            const globalSampled = _subsample(r.route.coords, 300);
-            const globalSmoothed = _catmullRomSpline(globalSampled, 8);
-            
-            // Helper: Verilen koordinata en yakın smoothed noktayı bul
-            const getClosestSmoothedIdx = (latlng) => {
-                let minD = Infinity;
-                let bestI = 0;
-                for (let i = 0; i < globalSmoothed.length; i++) {
-                    const d = Math.pow(globalSmoothed[i][0] - latlng[0], 2) + Math.pow(globalSmoothed[i][1] - latlng[1], 2);
-                    if (d < minD) { minD = d; bestI = i; }
-                }
-                return bestI;
-            };
-
-            // ── YOL ÇİZİMİ: road-renderer.js modülüne devredildi ──
-            const _currentRoadClass = r.road_class || 'devlet_yolu_2';
-            const _drawRoadStyle = (smoothedSlice, layerGroup, lanes) => {
-                GeoRoadRenderer.drawAsphaltRoad(smoothedSlice, layerGroup, lanes, _currentRoadClass);
-            };
-            
-            const calculatedLanes = r.lane_design ? r.lane_design.optimal_lanes : (Array.isArray(r.lanes) ? r.lanes[0] : r.lanes) || 2;
-            
-            let firstCoord, lastCoord;
-            routeLayer = L.featureGroup().addTo(map);
-
-            let activeLanes = [];
-
-            if (r.route.segments_coords && r.route.segments_coords.length > 0) {
-                // Segmentleri sürekli çizgi (globalSmoothed) üzerinden dilimleyerek çiz
-                r.route.segments_coords.forEach((seg, idx) => {
-                    const startIdx = getClosestSmoothedIdx(seg.coords[0]);
-                    const endIdx = getClosestSmoothedIdx(seg.coords[seg.coords.length - 1]);
-                    // İndeksleri sırala
-                    const s = Math.min(startIdx, endIdx);
-                    const e = Math.max(startIdx, endIdx);
-                    
-                    // Kopukluk olmaması için bir sonraki segmentle üst üste binmesi adına e + 2'ye kadar dilimle
-                    const smoothedSlice = globalSmoothed.slice(s, Math.min(e + 2, globalSmoothed.length));
-                    
-                    const segLanes = seg.lanes || calculatedLanes;
-                    activeLanes.push(segLanes);
-                    _drawRoadStyle(smoothedSlice, routeLayer, segLanes);
-                });
-                firstCoord = r.route.segments_coords[0].coords[0];
-                const lastSegCoords = r.route.segments_coords[r.route.segments_coords.length - 1].coords;
-                lastCoord = lastSegCoords[lastSegCoords.length - 1];
-            } else {
-                activeLanes.push(calculatedLanes);
-                _drawRoadStyle(globalSmoothed, routeLayer, calculatedLanes);
-                firstCoord = globalSmoothed[0];
-                lastCoord = globalSmoothed[globalSmoothed.length - 1];
-            }
-            
-            // Marker'ları pürüzsüzleştirilmiş çizgiye oturtmak için globalSmoothed'u sakla
-            window.lastGlobalSmoothed = globalSmoothed;
-
-            // Legend'i güncelle ve göster
-            // updateLaneLegend(activeLanes);
-
-            // Tırmanma şeritlerini (Climbing Lanes) haritada görselleştir
-            if (r.lane_design && r.lane_design.climbing_lanes && r.lane_design.climbing_lanes.length > 0 && r.elevation_profile) {
-                r.lane_design.climbing_lanes.forEach(cl => {
-                    // start_km ve end_km arasindaki koordinatlari bul
-                    const clCoords = [];
-                    r.elevation_profile.forEach(ep => {
-                        if (ep.km >= cl.start_km && ep.km <= cl.end_km && ep.lat && ep.lng) {
-                            clCoords.push([ep.lat, ep.lng]);
-                        }
-                    });
-                    
-                    if (clCoords.length > 1) {
-                        // Tırmanma şeridi görseli (Turuncu kalın çizgiler - rotayı kapatmaması için biraz sağa veya şeffaf eklenebilir, şimdilik dashArray korundu)
-                        const clPolyline = L.polyline(clCoords, {
-                            color: '#fb923c', // Orange
-                            weight: 4, // Biraz daha ince yapıldı
-                            opacity: 0.8,
-                            dashArray: '5, 15', // Daha seyrek kesik çizgi
-                            lineJoin: 'round'
-                        }).addTo(routeLayer);
-                        
-                        clPolyline.bindTooltip(`<b>🚚 Tırmanma Şeridi (+1 Şerit)</b><br>Uzunluk: ${cl.length_m}m<br>Eğim: %${cl.grade_pct}`, {sticky: true});
-                    }
-                });
-            }
-            
-            // Profil verilerini global değişkene kaydet ki butona basılınca açılabilsin
-            window.lastElevationData = r.elevation_profile || null;
-            window.lastEarthworksData = r.earthworks || null;
-
-            // Arayüzdeki pinleri (marker) yolun tam başladığı ve bittiği yere görsel olarak hizala (Snap)
-            if (firstCoord && startMarker) {
-                startMarker.setLatLng([firstCoord[0], firstCoord[1]]);
-            }
-            if (lastCoord && endMarker) {
-                endMarker.setLatLng([lastCoord[0], lastCoord[1]]);
-            }
-
-            // ── BALON BİLDİRİLERİ (Kavşak, Köprü, Hız, vb.) ──
-            if (!document.getElementById('geopath-marker-css')) {
-                const style = document.createElement('style');
-                style.id = 'geopath-marker-css';
-                style.innerHTML = `
-                    .custom-map-emoji-marker { background: transparent; border: none; }
-                    .custom-tooltip-no-padding { padding: 0 !important; border: none !important; background: transparent !important; box-shadow: none !important; }
-                    .custom-tooltip-no-padding::before { display: none !important; }
-                `;
-                document.head.appendChild(style);
-            }
-
-            if (window.markersLayerGroup) map.removeLayer(window.markersLayerGroup);
-            window.markersLayerGroup = L.layerGroup().addTo(map);
-
-            
-            if (r.critical_points && r.critical_points.length > 0) {
-                console.log("MARKERS GELDİ:", r.critical_points);
-                r.critical_points.forEach(cp => {
-                    if (cp.lat && cp.lng) {
-                        
-                        // ── INFRASTRUCTURE VISUALIZATION: road-renderer.js tarafından ayrıca çizilecek ──
-                        // Köprü/Tünel/Kavşak yapıları artık renderStructuresOnRoad ile toplu çiziliyor
-                        if (cp.type === 'bridge' || cp.type === 'tunnel' || cp.type === 'junction') {
-                            // Bu yapı tipleri için teardrop pin gösterme, kendi özel markerları var
-                            return;
-                        }
-                        const finalIcon = cp.icon || 'location_on';
-                        const bgColors = { "high": "#fee2e2", "warning": "#fef9c3", "info": "#e0f2fe", "default": "#ffffff" };
-                        const textColors = { "high": "#991b1b", "warning": "#854d0e", "info": "#075985", "default": "#334155" };
-                        const sev = cp.severity || "default";
-                        const markerColors = { "high": "#ef4444", "warning": "#f97316", "info": "#3b82f6", "success": "#10b981", "default": "#64748b" };
-                        const mColor = markerColors[sev] || markerColors["default"];
-                        
-                        // CSS Teardrop Pin (Leaflet Awesome-Markers style)
-                        const iconHtml = `
-<div style="width: 36px; height: 36px; position: relative; filter: drop-shadow(0 3px 4px rgba(0,0,0,0.3));">
-    <div style="
-        position: absolute;
-        left: 5px;
-        top: 2px;
-        width: 26px;
-        height: 26px;
-        background-color: ${mColor};
-        border-radius: 50% 50% 50% 0;
-        border: 2px solid white;
-        transform: rotate(-45deg);
-    "></div>
-    <span class="material-icons-round" style="
-        position: absolute;
-        left: 10px;
-        top: 7px;
-        font-size: 16px;
-        color: white;
-    ">${finalIcon}</span>
-</div>
-`;
-                        const divIcon = L.divIcon({
-                            html: iconHtml,
-                            className: 'custom-map-material-marker',
-                            iconSize: [36, 36],
-                            iconAnchor: [18, 34],
-                            popupAnchor: [0, -34]
-                        });
-
-                        
-                        const popupHtml = `
-                            <div style="background:${bgColors[sev]}; padding: 12px; border-radius: 6px; border-left: 4px solid ${textColors[sev]}; min-width: 180px;">
-                                <div style="font-weight: 700; font-size: 14px; color: ${textColors[sev]}; margin-bottom: 4px; display: flex; align-items: center; gap: 6px;">
-                                    <span class="material-icons-round" style="font-size: 18px;">${finalIcon}</span> <span>${cp.title}</span>
-                                </div>
-                                <div style="font-size: 12px; color: #475569; margin-bottom: 6px; line-height: 1.4;">
-                                    ${cp.description}
-                                </div>
-                                <div style="font-size: 11px; color: #64748b; font-weight: 600;">
-                                    Konum: KM ${cp.km}
-                                </div>
-                            </div>
-                        `;
-
-                        // Popup'ı açarken haritanın kaymasını önlemek için autoPan'i kapattık
-                        // Marker ekle
-                        L.marker([cp.lat, cp.lng], { icon: divIcon })
-                            .addTo(window.markersLayerGroup)
-                            .bindPopup(popupHtml, {
-                                className: 'custom-popup-no-padding',
-                                offset: [0, -10],
-                                autoPan: false
-                            });
-                    }
-                });
-            }
-            
-            // ── YAPI GÖRSELLERİNİ YOL ÜZERİNDE ÇİZ (Köprü/Tünel/Kavşak) ──
-            if (r.critical_points && globalSmoothed && typeof getClosestSmoothedIdx === 'function') {
-                GeoRoadRenderer.renderStructuresOnRoad(
-                    r.critical_points, globalSmoothed, routeLayer, getClosestSmoothedIdx
-                );
-            }
-            
-            map.flyToBounds(routeLayer.getBounds(), { padding: [60, 60], duration: 1.2 });
-            if (typeof renderAllPanels === 'function') renderAllPanels(r);
-
-            // Draw restricted polygons
-            if (window.restrictedLayerGroup) map.removeLayer(window.restrictedLayerGroup);
-            window.restrictedLayerGroup = L.layerGroup().addTo(map);
-            if (r.restricted_polygons && r.restricted_polygons.length > 0) {
-                r.restricted_polygons.forEach(rp => {
-                    const latlngs = rp.coords.map(c => [c.lat, c.lng]);
-                    const poly = L.polygon(latlngs, {
-                        color: '#ef4444',
-                        weight: 2,
-                        opacity: 0.8,
-                        fillColor: '#ef4444',
-                        fillOpacity: 0.3,
-                        dashArray: '5, 5'
-                    }).addTo(window.restrictedLayerGroup);
-                    poly.bindTooltip(`<div style="font-weight:700; color:#ef4444;"><span class="material-icons-round" style="font-size:14px; vertical-align:middle;">lock</span> ${rp.name}</div><div style="font-size:11px; color:#666;">Özel/Kamu Alanı (Girilemez)</div>`, { sticky: true });
-                });
-            }
-
-            // Show data source badge
-            const dsBadge = document.getElementById('data-source-badge');
-            const dsBadgeText = document.getElementById('ds-badge-text');
-            if (dsBadge) {
-                const confBadge = document.getElementById('data-confidence-badge');
-                const confValText = document.getElementById('dc-val-text');
-                const confFill = document.querySelector('.dc-fill');
-
-                let confidenceScore = 0;
-
-                if (r.real_data_used) {
-                    dsBadgeText.textContent = '✓ Gerçek CBS Verileri';
-                    dsBadge.classList.remove('hidden');
-                    dsBadge.classList.add('ds-real');
-                    dsBadge.classList.remove('ds-synthetic');
-                    confidenceScore = 98; // Yüksek çözünürlük
-                } else {
-                    dsBadgeText.textContent = '⚠ Sentetik Veri (Çevrimdışı)';
-                    dsBadge.classList.remove('hidden');
-                    dsBadge.classList.add('ds-synthetic');
-                    dsBadge.classList.remove('ds-real');
-                    confidenceScore = 74; // Düşük çözünürlük
-                }
-
-                // Güvenilirlik çemberini güncelle
-                if (confBadge && confValText && confFill) {
-                    confBadge.classList.remove('hidden');
-                    const tooltip = document.getElementById('dc-tooltip-text');
-
-                    // Renk ayarı
-                    if (confidenceScore > 90) confFill.style.stroke = 'var(--grn)';
-                    else if (confidenceScore > 60) confFill.style.stroke = 'var(--amber)';
-                    else confFill.style.stroke = 'var(--red)';
-
-                    // Animasyonu başlatmak için kısa bir gecikme
-                    setTimeout(() => {
-                        confFill.style.strokeDasharray = `${confidenceScore}, 100`;
-
-                        // Sayı sayma efekti
-                        let current = 0;
-                        const interval = setInterval(() => {
-                            if (current >= confidenceScore) {
-                                clearInterval(interval);
-                                confValText.textContent = `${confidenceScore}%`;
-                                if (tooltip) tooltip.textContent = `Veri Çözünürlüğü: ${confidenceScore}%`;
-                            } else {
-                                current += 2;
-                                if (current > confidenceScore) current = confidenceScore;
-                                confValText.textContent = `${current}%`;
-                            }
-                        }, 20);
-                    }, 300);
-                }
-            }
-
-            // Veri kaynakları panelini doldur
-            if (r.data_sources) renderSourcesPanel(r.data_sources);
-
-            // Açıklanabilir AI panelini doldur (XAI kartı)
-            if (typeof renderXAIPanel === 'function') renderXAIPanel(r);
-
-            // Mühendislik panellerini doldur
-            if (typeof renderEngineeringPanels === 'function') renderEngineeringPanels(r);
-
-            // KGM Dijital İkiz panellerini doldur
-            if (typeof renderKGMPanels === 'function') renderKGMPanels(r);
-
-            // Eğim profili (boykesit) grafiğini göster
-            if (r.elevation_profile && typeof showElevationProfile === 'function') {
-                showElevationProfile(r.elevation_profile, r.earthworks);
-            }
-
-            // Güzergah Denetim panelini doldur
-            if (typeof renderRouteInspector === 'function') renderRouteInspector(r);
-
-            // Sonuçları global'de sakla (karşılaştırma & dışa aktarma için)
-            window._lastAnalysisResult = r;
             window._lastStart = startCoords;
             window._lastEnd = endCoords;
             window._lastWaypoints = wpCoords;
-            window._lastRoadClass = roadClass;
-
+            window._lastRequest = [season, profile, roadClass, detailedAnalysisParams];
+            renderResult(r);
+            document.dispatchEvent(new CustomEvent('geopath:analysis-done', { detail: r }));
             clrBtn.classList.remove('hidden');
             toast('Analiz tamamlandı!', 'ok');
 
@@ -1302,13 +913,7 @@ async function startAnalysisProcess() {
                 new Notification('GeoPath PRO', { body: 'Güzergah analizi tamamlandı!', icon: 'assets/terrain/icon.png' });
             }
 
-            // Show the FAB
-            const fab = document.getElementById('route-edit-fab');
-            if (fab) fab.classList.remove('hidden');
-        } else { toast(r.error || 'Hata', 'err'); }
-            // ── ZOOM-ADAPTİF GENİŞLİK: road-renderer.js modülüne devredildi ──
-            GeoRoadRenderer.attachZoomListener(map, () => routeLayer);
-            map.fire('zoomend');
+        } else { toast(r.error || 'Hata', 'err', 7000); }
 
     } catch (e) {
         console.error(e); toast('Bağlantı hatası', 'err');
@@ -1317,6 +922,98 @@ async function startAnalysisProcess() {
     }
     anaBtn.disabled = false; anaBtn.innerHTML = '<span class="material-icons-round">insights</span>Analiz Et';
 };
+
+// ═══════════════════════════════════════════
+// SONUCU ÇİZ — analiz, rota düzenleme ve proje açma aynı yolu kullanır
+// ═══════════════════════════════════════════
+function renderResult(r, { fly = true } = {}) {
+    window.GEO.data = r;
+    window._lastAnalysisResult = r;
+    window._lastRoadClass = r.road_class;
+    document.getElementById('icon-bar').style.display = 'flex';
+    if (typeof clearHeatmap === 'function') clearHeatmap();
+
+    // Tasarlanan eksen aynen çizilir (yeniden yumuşatma yapılmaz)
+    const coords = r.route.coords;
+    if (routeLayer) map.removeLayer(routeLayer);
+    routeLayer = L.featureGroup().addTo(map);
+    drawAlternative(r);
+    (r.route.segments_coords?.length ? r.route.segments_coords : [{ coords, lanes: 2 }]).forEach(seg =>
+        GeoRoadRenderer.drawAsphaltRoad(seg.coords, routeLayer, seg.lanes, r.road_class));
+
+    const sliceKm = (a, b) => (r.elevation_profile || [])
+        .filter(p => p.km >= a && p.km <= b).map(p => [p.lat, p.lng]);
+    (r.lane_design?.climbing_lanes || []).forEach(cl => {
+        const c = sliceKm(cl.start_km, cl.end_km);
+        if (c.length > 1) L.polyline(c, { color: '#fb923c', weight: 4, opacity: 0.8, dashArray: '5, 15' })
+            .bindTooltip(`<b>Tırmanma şeridi</b><br>${cl.length_m} m · ortalama %${cl.avg_grade_pct}`, { sticky: true })
+            .addTo(routeLayer);
+    });
+    GeoRoadRenderer.renderStructuresOnRoad(r.critical_points || [], coords, routeLayer, r.route.distance_km);
+    GeoRoadRenderer.attachZoomListener(map, () => routeLayer);
+    GeoRoadRenderer.updateZoom(map, routeLayer);
+
+    if (startMarker) startMarker.setLatLng(coords[0]);
+    if (endMarker) endMarker.setLatLng(coords[coords.length - 1]);
+    renderCriticalPoints(r.critical_points);
+    drawRestricted(r.restricted_polygons);
+    if (fly) map.flyToBounds(L.latLngBounds(coords), { padding: [60, 60], duration: 1.2 });
+
+    renderConfidence(r);
+    window.lastElevationData = r.elevation_profile || null;
+    window.lastEarthworksData = r.earthworks || null;
+    // Bir panelin hatası diğerlerini engellemesin
+    [() => renderAllPanels(r), () => renderSourcesPanel(r.data_sources), () => renderXAIPanel(r),
+     () => renderInsightCard(r), () => renderEngineeringPanels(r), () => renderKGMPanels(r),
+     () => showElevationProfile(r.elevation_profile, r.earthworks), () => renderRouteInspector(r)]
+        .forEach(f => { try { f(); } catch (e) { console.error('[Panel]', e); } });
+    routeFab?.classList.remove('hidden');
+    clrBtn.classList.remove('hidden');
+}
+
+const MODE_LABEL = { brownfield: 'Mevcut koridor', greenfield: 'Yeni güzergâh', manual: 'Düzenlenmiş güzergâh' };
+
+function drawAlternative(r) {
+    if (window._altLayer) { map.removeLayer(window._altLayer); window._altLayer = null; }
+    const a = r.alternative;
+    if (!a) return;
+    window._altLayer = L.polyline(a.coords, { color: '#7c3aed', weight: 4, opacity: 0.65, dashArray: '8 8' })
+        .bindTooltip(`<b>Seçilmeyen alternatif: ${MODE_LABEL[a.mode] || ''}</b><br>${a.distance_km} km · `
+            + `${a.cost_million_tl} M₺ · risk ${a.risk_score}/100`, { sticky: true })
+        .addTo(map);
+}
+
+function drawRestricted(polys) {
+    if (window.restrictedLayerGroup) map.removeLayer(window.restrictedLayerGroup);
+    window.restrictedLayerGroup = L.layerGroup().addTo(map);
+    (polys || []).forEach(rp => {
+        L.polygon(rp.coords.map(c => [c.lat, c.lng]), {
+            color: '#ef4444', weight: 1, opacity: 0.7, fillColor: '#ef4444', fillOpacity: 0.18, dashArray: '4 4'
+        }).bindTooltip(`<b style="color:#ef4444">${esc(rp.name)}</b><br><small>${rp.type === 'custom'
+            ? 'Yüklenen koruma/yasak alanı' : 'Kamu/özel alan'} — güzergâha kapalı</small>`, { sticky: true })
+            .addTo(window.restrictedLayerGroup);
+    });
+}
+
+function renderConfidence(r) {
+    const dsBadge = document.getElementById('data-source-badge');
+    const box = document.getElementById('data-confidence-badge');
+    const missing = Object.values(r.data_sources || {}).filter(v => v.includes('Alınamadı')).length;
+    if (dsBadge) {
+        document.getElementById('ds-badge-text').textContent = missing
+            ? `Gerçek CBS verisi · ${missing} kaynak alınamadı` : 'Gerçek CBS verisi';
+        dsBadge.classList.remove('hidden');
+        dsBadge.classList.toggle('ds-real', !missing);
+        dsBadge.classList.toggle('ds-synthetic', !!missing);
+    }
+    if (!box) return;
+    const v = r.data_confidence ?? 0, fill = box.querySelector('.dc-fill');
+    box.classList.remove('hidden');
+    fill.style.stroke = v >= 85 ? 'var(--grn)' : v >= 60 ? 'var(--amber)' : 'var(--red)';
+    fill.style.strokeDasharray = `${v}, 100`;
+    document.getElementById('dc-val-text').textContent = `${v}%`;
+    document.getElementById('dc-tooltip-text').textContent = `Veri güven puanı: %${v}`;
+}
 
 // UI Elements
 const fabRoute = document.getElementById('fab-edit-route');
@@ -1336,175 +1033,96 @@ if (fabRoute) {
     });
 }
 
-// ── GHOST LINE (Original route shadow) ──
-let ghostLine = null;
-// ── EDIT POLYLINE (Draggable copy) ──
-let editLine = null;
-let editDragging = false;
-let editDragIdx = -1;
-let editCoords = []; // Working copy of coordinates
+let editState = null;   // { pts, handles, mids, line, ghost }
+
+/** Çizgiyi az sayıda tutamaca indirger (Douglas–Peucker, metre toleranslı). */
+function simplifyLine(coords, tolM) {
+    const p = coords.map(c => map.project(L.latLng(c), 16));
+    const mpp = 156543.03 * Math.cos(coords[0][0] * Math.PI / 180) / 2 ** 16;
+    return L.LineUtil.simplify(p, tolM / mpp).map(q => { const ll = map.unproject(q, 16); return [ll.lat, ll.lng]; });
+}
 
 function enterEditMode() {
+    const coords = window.GEO.data.route.coords;
+    let tol = 40, pts = simplifyLine(coords, tol);
+    while (pts.length > 45) pts = simplifyLine(coords, tol *= 1.6);
     isEditMode = true;
-    if (routeFab) routeFab.classList.add('hidden');
+    routeFab?.classList.add('hidden');
     routeEditBar.classList.remove('hidden');
     wpPanel.classList.add('hidden');
     document.querySelectorAll('.fp').forEach(p => p.classList.remove('open'));
-    document.querySelectorAll('.ib-btn[data-fp]').forEach(b => b.classList.remove('active'));
-
-    // Store original coords for undo
-    originalRouteCoords = routeLayer.getLatLngs().map(ll => [ll.lat, ll.lng]);
-
-    // ── GHOST LINE: Dashed original route ──
-    ghostLine = L.polyline(
-        originalRouteCoords.map(c => [c[0], c[1]]),
-        { color: '#94a3b8', weight: 3, opacity: 0.5, dashArray: '8 6', interactive: false, className: 'ghost-route' }
-    ).addTo(map);
-
-    // ── EDITABLE LINE: Thick, interactive copy ──
-    editCoords = originalRouteCoords.map(c => L.latLng(c[0], c[1]));
-    routeLayer.setStyle({ opacity: 0 }); // Hide the real route
-
-    editLine = L.polyline(editCoords, {
-        color: '#0ea5e9', weight: 6, opacity: 1.0, className: 'edit-route-line'
-    }).addTo(map);
-
-    // ── MOUSE INTERACTION on Edit Line ──
-    editLine.on('mousedown', onEditLineMouseDown);
-    map.on('mousemove', onEditLineMouseMove);
-    map.on('mouseup', onEditLineMouseUp);
-
-    map.getContainer().style.cursor = 'grab';
-    toast('Yolun herhangi bir noktasını tut-çek-bırak ile düzenleyin', 'inf');
+    if (window.criticalLayerGroup) map.removeLayer(window.criticalLayerGroup);
+    map.removeLayer(routeLayer);
+    editState = {
+        pts, handles: L.layerGroup().addTo(map),
+        ghost: L.polyline(coords, { color: '#94a3b8', weight: 4, opacity: 0.6, dashArray: '8 6', interactive: false }).addTo(map),
+        line: L.polyline(pts, { color: '#0ea5e9', weight: 5 }).addTo(map)
+    };
+    drawEditHandles();
+    toast('Mavi noktaları sürükleyin. Küçük noktalar yeni köşe ekler, sağ tık köşeyi siler.', 'inf', 6000);
 }
 
-function exitEditMode(apply) {
+function drawEditHandles() {
+    const st = editState;
+    st.handles.clearLayers();
+    st.line.setLatLngs(st.pts);
+    const icon = (cls, n) => L.divIcon({ className: `edit-handle ${cls}`, iconSize: [n, n] });
+    st.pts.forEach((p, i) => {
+        const end = i === 0 || i === st.pts.length - 1;
+        const m = L.marker(p, { icon: icon(end ? 'end' : 'vertex', end ? 16 : 14), draggable: !end }).addTo(st.handles);
+        if (!end) {
+            m.on('drag', e => { st.pts[i] = [e.latlng.lat, e.latlng.lng]; st.line.setLatLngs(st.pts); });
+            m.on('dragend', drawEditHandles);
+            m.on('contextmenu', e => { L.DomEvent.stop(e); st.pts.splice(i, 1); drawEditHandles(); });
+        }
+        if (i < st.pts.length - 1) {
+            const q = st.pts[i + 1];
+            let added = false;
+            const mid = L.marker([(p[0] + q[0]) / 2, (p[1] + q[1]) / 2], { icon: icon('mid', 10), draggable: true }).addTo(st.handles);
+            mid.on('drag', e => {
+                const c = [e.latlng.lat, e.latlng.lng];
+                if (added) st.pts[i + 1] = c; else { st.pts.splice(i + 1, 0, c); added = true; }
+                st.line.setLatLngs(st.pts);
+            });
+            mid.on('dragend', drawEditHandles);
+        }
+    });
+}
+
+async function exitEditMode(apply) {
+    const st = editState;
+    if (!st) return;
+    if (apply) {
+        reDoneBtn.disabled = true;
+        toast('Güzergâh yeniden tasarlanıyor...', 'inf');
+        let r;
+        try { r = await eel.reevaluate_route(st.pts)(); } catch (e) { r = { status: 'error', error: 'Bağlantı hatası' }; }
+        reDoneBtn.disabled = false;
+        if (r.status !== 'success') { toast(r.error || 'Hesaplanamadı', 'err', 7000); return; }
+        const old = window.GEO.data.route.cost_million_tl;
+        closeEdit();
+        renderResult(r, { fly: false });
+        const d = r.route.cost_million_tl - old;
+        toast(`Güncellendi: ${r.route.distance_km} km, maliyet ${d >= 0 ? '+' : ''}${d.toFixed(0)} M₺`, 'ok', 6000);
+    } else {
+        closeEdit();
+        routeLayer.addTo(map);
+        if (window.criticalLayerGroup) window.criticalLayerGroup.addTo(map);
+        routeFab?.classList.remove('hidden');
+        toast('Düzenleme iptal edildi');
+    }
+}
+
+function closeEdit() {
+    if (!editState) return;
+    [editState.handles, editState.ghost, editState.line].forEach(l => map.removeLayer(l));
+    editState = null;
     isEditMode = false;
     routeEditBar.classList.add('hidden');
-    if (routeFab) routeFab.classList.remove('hidden');
-
-    // Clean up ghost + edit line
-    if (ghostLine) { map.removeLayer(ghostLine); ghostLine = null; }
-    if (editLine) {
-        editLine.off('mousedown', onEditLineMouseDown);
-        map.off('mousemove', onEditLineMouseMove);
-        map.off('mouseup', onEditLineMouseUp);
-        map.removeLayer(editLine);
-        editLine = null;
-    }
-    map.getContainer().style.cursor = '';
-
-    if (!apply && originalRouteCoords) {
-        routeLayer.setLatLngs(originalRouteCoords.map(c => L.latLng(c[0], c[1])));
-        routeLayer.setStyle({ opacity: 0.85 });
-        toast('Düzenlemeler geri alındı');
-    } else if (apply) {
-        // Apply the edited polyline to the real route
-        const newCoords = editCoords.map(ll => [ll.lat, ll.lng]);
-        routeLayer.setLatLngs(newCoords.map(c => L.latLng(c[0], c[1])));
-        routeLayer.setStyle({ opacity: 0.85 });
-        if (window.GEO.data && window.GEO.data.route) {
-            window.GEO.data.route.coords = newCoords;
-        }
-        toast('Rota düzenlemesi onaylandı!', 'ok');
-    } else {
-        routeLayer.setStyle({ opacity: 0.85 });
-    }
-    originalRouteCoords = null;
-    editCoords = [];
-    editDragging = false;
-    editDragIdx = -1;
 }
 
-if (reDoneBtn) reDoneBtn.addEventListener('click', () => exitEditMode(true));
-if (reCancelBtn) reCancelBtn.addEventListener('click', () => exitEditMode(false));
-
-// ── DRAG LOGIC: Find closest point on polyline & drag it ──
-function onEditLineMouseDown(e) {
-    L.DomEvent.stopPropagation(e);
-    L.DomEvent.preventDefault(e);
-
-    const clickLatLng = e.latlng;
-    // Find the closest vertex
-    let minDist = Infinity;
-    let closestIdx = 0;
-    for (let i = 0; i < editCoords.length; i++) {
-        const d = clickLatLng.distanceTo(editCoords[i]);
-        if (d < minDist) { minDist = d; closestIdx = i; }
-    }
-
-    // Also check if we're closer to a segment midpoint → insert a new vertex
-    let insertIdx = -1;
-    for (let i = 0; i < editCoords.length - 1; i++) {
-        const midLat = (editCoords[i].lat + editCoords[i + 1].lat) / 2;
-        const midLng = (editCoords[i].lng + editCoords[i + 1].lng) / 2;
-        const midDist = clickLatLng.distanceTo(L.latLng(midLat, midLng));
-        if (midDist < minDist * 0.8) {
-            // We're closer to a segment than to any vertex → insert new vertex
-            insertIdx = i + 1;
-            minDist = midDist;
-        }
-    }
-
-    if (insertIdx > 0) {
-        editCoords.splice(insertIdx, 0, L.latLng(clickLatLng.lat, clickLatLng.lng));
-        editDragIdx = insertIdx;
-    } else {
-        editDragIdx = closestIdx;
-    }
-
-    editDragging = true;
-    map.dragging.disable(); // Disable map panning while dragging
-    map.getContainer().style.cursor = 'grabbing';
-}
-
-function onEditLineMouseMove(e) {
-    if (!editDragging || editDragIdx < 0) return;
-
-    const pos = e.latlng;
-
-    // Influence radius: also smoothly adjust neighbouring points
-    const influence = 5; // Number of neighbours on each side
-    const totalWeight = [];
-    for (let delta = -influence; delta <= influence; delta++) {
-        const idx = editDragIdx + delta;
-        if (idx < 0 || idx >= editCoords.length) continue;
-        // Gaussian-ish falloff: center = 1.0, edges → 0
-        const t = Math.abs(delta) / (influence + 1);
-        const w = Math.pow(1 - t, 2.5); // Smooth cubic falloff
-        totalWeight.push({ idx, w });
-    }
-
-    // Compute displacement from original drag point
-    const origPt = editCoords[editDragIdx];
-    const dLat = pos.lat - origPt.lat;
-    const dLng = pos.lng - origPt.lng;
-
-    // Apply weighted displacement (center moves full, neighbours partially)
-    for (const { idx, w } of totalWeight) {
-        editCoords[idx] = L.latLng(
-            editCoords[idx].lat + dLat * w,
-            editCoords[idx].lng + dLng * w
-        );
-    }
-
-    editLine.setLatLngs(editCoords);
-}
-
-function onEditLineMouseUp(e) {
-    if (!editDragging) return;
-    editDragging = false;
-    editDragIdx = -1;
-    map.dragging.enable();
-    map.getContainer().style.cursor = 'grab';
-}
-
-// ── LEGACY STUBS (prevent errors from old code references) ──
-let editHandles = [];
-function clearEditHandles() {
-    editHandles.forEach(m => map.removeLayer(m));
-    editHandles = [];
-}
+reDoneBtn?.addEventListener('click', () => exitEditMode(true));
+reCancelBtn?.addEventListener('click', () => exitEditMode(false));
 
 // ═══════════════════════════════════════════
 // CRITICAL POINTS
@@ -1538,108 +1156,58 @@ if (fabToggleGraph) {
     fabToggleGraph.addEventListener('click', () => {
         const panel = document.getElementById('elev-profile');
         if (panel) {
-            if (panel.classList.contains('hidden')) {
-                // If we have data stored from the last run, show it
-                if (window.lastElevationData) {
-                    if (window.showElevationProfile) window.showElevationProfile(window.lastElevationData, window.lastEarthworksData);
-                } else {
-                    panel.classList.remove('hidden');
-                }
-            } else {
-                panel.classList.add('hidden');
-            }
+            if (panel.classList.contains('hidden')) window.showElevationProfile(window.lastElevationData, window.lastEarthworksData);
+            else window.hideElevationProfile();
         }
     });
 }
 
-function renderCriticalPoints(points) {
-    // Kümeleme (Clustering) iptal edildi. Uyarı baloncukları haritada tam noktasına sabitlenecek.
-    if (!window.criticalLayerGroup) {
-        window.criticalLayerGroup = L.layerGroup();
-        map.addLayer(window.criticalLayerGroup);
-    }
-    
-    criticalClusterGroup = window.criticalLayerGroup;
-    criticalMarkers = [];
+const FINDING_STYLE = {
+    danger: ['#ef4444', 'dangerous'], warning: ['#f59e0b', 'warning'], info: ['#0ea5e9', 'lightbulb'],
+    success: ['#10b981', 'check_circle'], settlement: ['#f59e0b', 'home'], bridge: ['#3b82f6', 'water'],
+    tunnel: ['#f97316', 'subway'], junction: ['#22c55e', 'merge'], speed_limit: ['#64748b', 'speed']
+};
 
+function renderCriticalPoints(points) {
+    if (window.criticalLayerGroup) map.removeLayer(window.criticalLayerGroup);
+    // Kümeleme eklentisi internetten gelir; yüklenemezse noktalar kümesiz gösterilir.
+    const cluster = L.markerClusterGroup || (() => Object.assign(L.featureGroup(),
+        { zoomToShowLayer(m, cb) { map.setView(m.getLatLng(), Math.max(map.getZoom(), 14)); cb(); } }));
+    window.criticalLayerGroup = criticalClusterGroup = cluster({
+        maxClusterRadius: 32, showCoverageOnHover: false,
+        iconCreateFunction: c => L.divIcon({ className: '', iconSize: [30, 30],
+            html: `<div class="cp-cluster">${c.getChildCount()}</div>` })
+    }).addTo(map);
+    criticalMarkers = [];
     const cpBody = document.getElementById('cp-body');
-    if (!points || !points.length) {
+    if (!points?.length) {
         cpBody.innerHTML = '<div class="fp-empty"><span class="material-icons-round">check_circle</span><p>Kritik nokta bulunamadı</p></div>';
         return;
     }
-
-    let html = '';
+    cpBody.innerHTML = points.map((pt, i) => {
+        const [, ic] = FINDING_STYLE[pt.type] || FINDING_STYLE.info;
+        const cls = ['danger', 'warning', 'success', 'settlement'].includes(pt.type) ? pt.type : 'info';
+        return `<div class="cp-card cp-${cls}" data-cp-idx="${i}">
+            <div class="cp-card-head"><span class="material-icons-round cp-icon">${pt.icon || ic}</span>
+                <span class="cp-card-title">${esc(pt.title)}</span><span class="cp-card-km">km ${pt.km}</span></div>
+            <div class="cp-card-body">${esc(pt.description)}</div></div>`;
+    }).join('');
     points.forEach((pt, i) => {
-        const typeClass = pt.type || 'info'; // warning, danger, info, success
-        const iconName = {
-            'warning': 'warning',
-            'danger': 'dangerous',
-            'info': 'lightbulb',
-            'success': 'tips_and_updates',
-            'settlement': 'home'
-        }[typeClass] || 'info';
-
-        html += `
-            <div class="cp-card cp-${typeClass}" data-cp-idx="${i}">
-                <div class="cp-card-head">
-                    <span class="material-icons-round cp-icon">${iconName}</span>
-                    <span class="cp-card-title">${pt.title}</span>
-                    <span class="cp-card-km">${pt.km} km</span>
-                </div>
-                <div class="cp-card-body">${pt.description}</div>
-                <div class="cp-card-action">
-                    <button onclick="focusCriticalPoint(${i})"><span class="material-icons-round">center_focus_strong</span>Haritada Göster</button>
-                </div>
-            </div>
-        `;
-
-        // Add marker on map
-        if (pt.lat && pt.lng) {
-            const mIcon = L.divIcon({
-                className: '',
-                html: `<div class="cp-marker cp-m-${typeClass}"><span class="material-icons-round" style="font-size:14px">${iconName}</span></div>`,
-                iconSize: [28, 28],
-                iconAnchor: [14, 14]
-            });
-
-            // Marker'ı yumuşatılmış yola (spline) oturt (böylece rotadan uzakta havada kalmaz)
-            let renderLat = pt.lat;
-            let renderLng = pt.lng;
-            if (window.lastGlobalSmoothed) {
-                let minD = Infinity;
-                for (let j = 0; j < window.lastGlobalSmoothed.length; j++) {
-                    const d = Math.pow(window.lastGlobalSmoothed[j][0] - pt.lat, 2) + Math.pow(window.lastGlobalSmoothed[j][1] - pt.lng, 2);
-                    if (d < minD) { minD = d; renderLat = window.lastGlobalSmoothed[j][0]; renderLng = window.lastGlobalSmoothed[j][1]; }
-                }
-            }
-
-            const marker = L.marker([renderLat, renderLng], { icon: mIcon });
-            marker.bindPopup(`<div style="min-width:180px"><strong>${pt.title}</strong><br><small style="color:#666">${pt.km} km</small><p style="margin:6px 0 0;font-size:12px">${pt.description}</p></div>`, {
-                className: 'cp-popup',
-                maxWidth: 250
-            });
-            criticalClusterGroup.addLayer(marker);
-            criticalMarkers.push(marker);
-        }
+        const [col, ic] = FINDING_STYLE[pt.type] || FINDING_STYLE.info;
+        const mk = L.marker([pt.lat, pt.lng], { icon: L.divIcon({ className: '', iconSize: [26, 26],
+            html: `<div class="cp-pin" style="background:${col}"><span class="material-icons-round">${pt.icon || ic}</span></div>` }) })
+            .bindPopup(`<div style="min-width:180px"><strong>${esc(pt.title)}</strong><br><small style="color:#64748b">km ${pt.km}</small>`
+                + `<p style="margin:6px 0 0;font-size:12px">${esc(pt.description)}</p></div>`, { className: 'cp-popup', maxWidth: 260 });
+        criticalClusterGroup.addLayer(mk);
+        criticalMarkers[i] = mk;
     });
-
-    cpBody.innerHTML = html;
-
-    // Click on card → focus on map
-    cpBody.querySelectorAll('.cp-card').forEach(card => {
-        card.addEventListener('click', () => {
-            const idx = parseInt(card.dataset.cpIdx);
-            focusCriticalPoint(idx);
-        });
-    });
+    cpBody.querySelectorAll('.cp-card').forEach(card =>
+        card.addEventListener('click', () => focusCriticalPoint(+card.dataset.cpIdx)));
 }
 
 window.focusCriticalPoint = function (idx) {
-    if (criticalMarkers[idx] && criticalClusterGroup) {
-        criticalClusterGroup.zoomToShowLayer(criticalMarkers[idx], () => {
-            criticalMarkers[idx].openPopup();
-        });
-    }
+    const mk = criticalMarkers[idx];
+    if (mk) criticalClusterGroup.zoomToShowLayer(mk, () => mk.openPopup());
 };
 
 // ═══════════════════════════════════════════
@@ -1660,10 +1228,11 @@ clrBtn.addEventListener('click', () => {
         criticalClusterGroup.clearLayers();
     }
     criticalMarkers = [];
-    // Clear edit handles
-    clearEditHandles();
-    isEditMode = false;
-    routeEditBar.classList.add('hidden');
+    closeEdit();
+    ['_altLayer', 'restrictedLayerGroup'].forEach(k => { if (window[k]) { map.removeLayer(window[k]); window[k] = null; } });
+    document.getElementById('data-confidence-badge')?.classList.add('hidden');
+    xaiCard?.classList.add('hidden');
+    aiPreferences = {};
 
     // Hide route FAB & elevation profile
     if (routeFab) routeFab.classList.add('hidden');
@@ -1740,21 +1309,21 @@ function renderSourcesPanel(dataSources) {
     const iconMap = {
         elevation: '⛰️', slope: '📐', hydrology: '💧', settlement: '🏠',
         vegetation: '🌳', landcover: '🌾', seismic: '🌍', seismic_usgs: '🌍',
-        seismic_afad: '🌍', soil: '🪨', fire: '🔥'
+        seismic_afad: '🌍', soil: '🪨', fire: '🔥', road_network: '🛣️', custom: '📁'
     };
     const nameMap = {
         elevation: 'Yükseklik', slope: 'Eğim', hydrology: 'Hidroloji',
         settlement: 'Yerleşim', vegetation: 'Vejetasyon', landcover: 'Arazi Örtüsü',
         seismic: 'Sismik Risk', seismic_usgs: 'USGS Deprem', seismic_afad: 'AFAD Deprem',
-        soil: 'Zemin', fire: 'Yangın'
+        soil: 'Zemin', fire: 'Yangın', road_network: 'Karayolu Ağı', custom: 'Yüklenen Katmanlar'
     };
 
     let html = '<div class="src-list">';
     for (const [key, source] of Object.entries(dataSources)) {
         const icon = iconMap[key] || '📌';
         const name = nameMap[key] || key;
-        const isSynthetic = source.includes('Sentetik');
-        const isDisabled = source.includes('Devre dışı');
+        const isSynthetic = /tahmin|sabit orta/.test(source);
+        const isDisabled = source.includes('Alınamadı');
         const statusClass = isSynthetic ? 'src-warn' : (isDisabled ? 'src-err' : 'src-ok');
         const statusIcon = isSynthetic ? '⚠️' : (isDisabled ? '❌' : '✅');
 
@@ -1796,7 +1365,7 @@ function initCustomSelects() {
         chevron.textContent = 'expand_more';
 
         // Build initial trigger content
-        selectedOpt = select.options[select.selectedIndex];
+        const selectedOpt = select.options[select.selectedIndex];
         label.textContent = selectedOpt ? selectedOpt.text : 'Seçiniz';
 
         trigger.appendChild(label);
@@ -1932,7 +1501,7 @@ if (xaiToggleBtn) {
     });
 }
 
-window.renderXAIPanel = function (r) {
+window.renderInsightCard = function (r) {
     if (!xaiCard || !xaiLogContainer) return;
 
     // Görünür yap
@@ -1941,29 +1510,6 @@ window.renderXAIPanel = function (r) {
 
     // Eğer backend'den hazır cümleler gelmişse
     let insights = r.xai?.insights || [];
-
-    // Eğer backend'den gelmemişse veya boşsa, mevcut verilerden dinamik cümleler üretelim
-    if (insights.length === 0) {
-        insights.push({ type: 'info', time: '00.00', text: 'Konumsal veritabanı tarandı. Yükseklik ve eğim modelleri haritaya eşlendi.' });
-
-        if (r.route?.max_slope_pct > 8) {
-            insights.push({ type: 'warn', time: '00.02', text: 'Belirlenen rotada KGM standartlarını (%8) aşan eğim bölgeleri tespit edildi. NLP Master güzergahı yumuşatmaya çalıştı ancak topografya sınırlayıcı oldu.' });
-        } else {
-            insights.push({ type: 'success', time: '00.03', text: 'Topografik eğim optimizasyonu başarılı. Maksimum eğim %8 sınırının altında tutuldu.' });
-        }
-
-        if (r.cost_data?.grand_total > 500) {
-            insights.push({ type: 'warn', time: '00.04', text: `Toplam maliyet yüksek (${r.cost_data.grand_total} M₺). Yapay zeka, viyadük ve tünel maliyetlerinden kaçınmak için daha dolambaçlı bir yüzey rotası öneriyor.` });
-        }
-
-        if (r.risk_report?.grade === 'A' || r.risk_report?.grade === 'B') {
-            insights.push({ type: 'success', time: '00.05', text: 'Heyelan ve sismik risk haritaları incelendi. Seçilen koridor "Yüksek Güvenli" olarak derecelendirildi.' });
-        } else if (r.risk_report) {
-            insights.push({ type: 'warn', time: '00.05', text: 'Güzergah üzerinde yüksek riskli bölgeler tespit edildi. Geoteknik zemin etüdü yapılması zorunludur.' });
-        }
-
-        insights.push({ type: 'info', time: '00.08', text: 'Tüm ağırlıklı algoritmalar işlendi. Optimal güzergah vizyonu ekrana yansıtıldı.' });
-    }
 
     // Logları ekrana sırayla yazdır (animasyon efekti için)
     let delay = 0;
@@ -1981,8 +1527,8 @@ window.renderXAIPanel = function (r) {
                     <span class="material-icons-round" style="font-size:14px">${icon}</span>
                 </div>
                 <div class="xai-log-content">
-                    <div class="xai-log-time">${item.time || '00:00'} sn</div>
-                    <div>${item.text}</div>
+                    <div class="xai-log-time">Karar</div>
+                    <div>${esc(item.text)}</div>
                 </div>
             `;
             xaiLogContainer.appendChild(el);
@@ -1990,7 +1536,7 @@ window.renderXAIPanel = function (r) {
             const xaiBody = document.querySelector('.xai-body');
             if (xaiBody) xaiBody.scrollTop = xaiBody.scrollHeight;
         }, delay);
-        delay += 600; // Her log 600ms arayla düşsün
+        delay += 250; // Her log 600ms arayla düşsün
     });
 
     // Panel kapalıysa otomatik genişlesin
@@ -2026,7 +1572,7 @@ if (btnUploadData) {
         try {
             const res = await eel.upload_custom_data()();
             if (res && res.status === 'success') {
-                toast(`Özel CBS verisi (${res.file}) başarıyla eklendi ve bir sonraki analize dahil edilecek.`, 'ok');
+                toast(`${res.file} eklendi. ` + res.summary.map(x => `${x.count}× ${x.label}`).join(' · '), 'ok', 8000);
                 if (res.all_files) {
                     window.loadedCustomFiles = res.all_files;
                     window.updateUploadBtnTitle();
@@ -2048,7 +1594,7 @@ if (btnUploadData) {
                             if (feature.properties) {
                                 let pop = '<div style="font-size:11px;font-family:inherit;"><b>ÖZEL KATMAN VERİSİ</b><br><hr style="margin:4px 0;border:none;border-top:1px solid #ccc;">';
                                 for (let k in feature.properties) {
-                                    pop += `<b style="color:#0ea5e9">${k}:</b> ${feature.properties[k]}<br>`;
+                                    pop += `<b style="color:#0ea5e9">${esc(k)}:</b> ${esc(feature.properties[k])}<br>`;
                                 }
                                 pop += '</div>';
                                 layer.bindPopup(pop);
@@ -2064,7 +1610,7 @@ if (btnUploadData) {
             } else if (res && res.status === 'cancelled') {
                 // Kullanıcı iptal etti
             } else {
-                toast('Veri yüklenirken bir hata oluştu.', 'err');
+                toast(res?.error || 'Veri yüklenirken bir hata oluştu.', 'err', 8000);
             }
         } catch (error) {
             console.error(error);

@@ -107,13 +107,18 @@ function renderUYSPanel(result) {
                 </div>
                 <div class="uys-sec-meta">
                     <span>KM ${s.km_start}—${s.km_end}</span>
-                    <span>IRI: ${s.iri_estimate} m/km</span>
+                    <span>IRI (${s.horizon_years || 10}. yıl): ${s.iri_estimate} m/km</span>
                     <span>Risk: ${s.risk_score}</span>
                 </div>
             </div>
         `;
     });
     html += '</div>';
+    const p = result.pavement;
+    if (p) html += `<div class="kgm-section-title"><span class="material-icons-round">layers</span> Üstyapı Tasarımı (AASHTO 93)</div>
+        <div class="kgm-check-card">SN gerekli <strong>${p.sn_required}</strong>, sağlanan <strong>${p.sn_provided}</strong> ·
+        ${p.esal_millions} milyon ESAL / 20 yıl · CBR %${p.cbr} (tahmin)
+        ${p.layers.map(l => `<div style="display:flex;justify-content:space-between;border-left:10px solid ${l.color};padding:3px 8px;margin-top:3px"><span>${l.name}</span><strong>${l.thickness_cm} cm</strong></div>`).join('')}</div>`;
     body.innerHTML = html;
 }
 
@@ -136,12 +141,13 @@ function renderLCCAPanel(result) {
                 <span class="material-icons-round" style="color:#8b5cf6;font-size:28px">account_balance</span>
                 <div>
                     <div class="eng-big-val">${lcca.npv_million_tl} M₺</div>
-                    <div class="eng-big-lbl">Net Bugünkü Değer (${lcca.analysis_period_years} yıl · %${lcca.discount_rate_pct} iskonto)</div>
+                    <div class="eng-big-lbl">İdare maliyeti, bugünkü değer (${lcca.analysis_period_years} yıl · %${lcca.discount_rate_pct} iskonto)</div>
                 </div>
             </div>
             <div class="eng-meta-row">
                 <span>Yıllık Eşdeğer: <strong>${lcca.eac_million_tl} M₺</strong></span>
                 <span>İlk Yatırım: <strong>${lcca.initial_cost_million_tl} M₺</strong></span>
+                <span>Kullanıcı maliyeti: <strong>${lcca.user_cost_npv_million_tl} M₺</strong></span>
             </div>
         </div>
     `;

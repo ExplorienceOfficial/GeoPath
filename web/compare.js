@@ -43,16 +43,21 @@ async function runCompare(altProfile) {
     const body = document.getElementById('compare-body');
     body.innerHTML = '<div class="fp-empty"><span class="material-icons-round spin">sync</span><p>Alternatif rota hesaplanıyor...</p></div>';
 
+    const current = window._lastAnalysisResult;
     try {
         const start = window._lastStart;
         const end = window._lastEnd;
         const waypoints = window._lastWaypoints || [];
         const season = document.getElementById('season-select')?.value || 'auto';
 
-        const altResult = await eel.run_analysis(start, end, waypoints, season, altProfile)();
+        // Aynı yol sınıfı ve detay parametreleriyle, yalnızca öncelik değiştirilir
+        const [, , , detailed] = window._lastRequest || [];
+        const altResult = await eel.run_analysis(start, end, waypoints, season, altProfile,
+            current.road_class, null, null, null, detailed || null)();
 
         if (altResult.status !== 'success') {
-            body.innerHTML = '<div class="fp-empty"><span class="material-icons-round">error</span><p>Alternatif rota hesaplanamadı</p></div>';
+            body.innerHTML = '<div class="fp-empty"><span class="material-icons-round">error</span><p></p></div>';
+            body.querySelector('p').textContent = altResult.error || 'Alternatif rota hesaplanamadı';
             return;
         }
 
@@ -108,7 +113,8 @@ function clearCompare() {
 }
 
 function _cmpRow(label, v1, v2, n1, n2, lowerBetter) {
-    const better1 = lowerBetter ? n1 <= n2 : n1 >= n2;
+    if (n1 === n2) return `<tr><td class="cmp-label">${label}</td><td>${v1}</td><td>${v2}</td></tr>`;
+    const better1 = lowerBetter ? n1 < n2 : n1 > n2;
     const c1 = better1 ? 'cmp-win' : 'cmp-lose';
     const c2 = better1 ? 'cmp-lose' : 'cmp-win';
     return `<tr><td class="cmp-label">${label}</td><td class="${c1}">${v1}</td><td class="${c2}">${v2}</td></tr>`;

@@ -80,6 +80,7 @@ const GeoRoadRenderer = (() => {
             minWeight:   opts.minWeight   || 1,
             category:    opts.category    || 'road',
             minDetail:   opts.minDetail   ?? DETAIL_LEVELS.MINIMAL,
+            opacity:     opts.opacity     || 1,
         };
 
         return line;
@@ -107,8 +108,8 @@ const GeoRoadRenderer = (() => {
 
         // ── Katman 1: Dış Gölge ──
         _addLine(coords, layerGroup, {
-            color: COLORS.shadow, opacity: 0.25,
-            baseMeters: (platformW + 4) * vis, minWeight: 7,
+            color: '#ffffff', opacity: 0.95,          // açık kontur: koyu tema ve uyduda da seçilir
+            baseMeters: (platformW + 4) * vis, minWeight: 8,
             category: 'shadow', minDetail: DETAIL_LEVELS.MINIMAL,
         });
 
@@ -249,12 +250,6 @@ const GeoRoadRenderer = (() => {
             category: 'bridgePosts', minDetail: DETAIL_LEVELS.HIGH,
         });
 
-        // ── Köprü başlangıç ve bitiş portalları ──
-        const startLL = structureCoords[0];
-        const endLL   = structureCoords[structureCoords.length - 1];
-
-        _addBridgePortalMarker(startLL, layerGroup, cpData, 'start');
-        _addBridgePortalMarker(endLL, layerGroup, cpData, 'end');
     }
 
     function _addBridgePortalMarker(latlng, layerGroup, cpData, position) {
@@ -504,8 +499,7 @@ const GeoRoadRenderer = (() => {
                         geo.baseMeters / metersPerPixel
                     );
                     // Opaklığı geri getir
-                    const origOpacity = layer.options._origOpacity ?? layer.options.opacity;
-                    if (!layer.options._origOpacity) layer.options._origOpacity = layer.options.opacity;
+                    const origOpacity = geo.opacity;
                     layer.setStyle({ weight: pw, opacity: origOpacity });
                 }
             } else if (layer.options && layer.options.baseMeters) {
@@ -560,52 +554,22 @@ const GeoRoadRenderer = (() => {
     // ═══════════════════════════════════════════
     // YAPILARI YOL ÜZERİNDE ÇİZ (ENTEGRASYON)
     // ═══════════════════════════════════════════
-    function renderStructuresOnRoad(criticalPoints, globalSmoothed, routeLayer, getClosestSmoothedIdx) {
-        if (!criticalPoints || !globalSmoothed || !routeLayer) return;
-
-        criticalPoints.forEach(cp => {
-            if (!cp.lat || !cp.lng) return;
-            if (cp.type !== 'bridge' && cp.type !== 'tunnel' && cp.type !== 'junction') return;
-
-            const cpIdx = getClosestSmoothedIdx([cp.lat, cp.lng]);
-            if (cpIdx === -1) return;
-
-            if (cp.type === 'junction') {
-                drawJunction([cp.lat, cp.lng], routeLayer, cp);
-                return;
-            }
-
-            // Yapı koordinatlarını gerçek metre bazında hesapla (Tam merkeze ortalayarak)
-            const targetLength = cp.type === 'tunnel' ? 300 : 150; // Tünel 300m, köprü 150m
-            
-            let s = cpIdx;
-            let e = cpIdx;
-            let distBack = 0;
-            let distFwd = 0;
-            
-            while (s > 0 && distBack < targetLength / 2) {
-                const p1 = L.latLng(globalSmoothed[s]);
-                const p2 = L.latLng(globalSmoothed[s-1]);
-                distBack += p1.distanceTo(p2);
-                s--;
-            }
-            
-            while (e < globalSmoothed.length - 1 && distFwd < targetLength / 2) {
-                const p1 = L.latLng(globalSmoothed[e]);
-                const p2 = L.latLng(globalSmoothed[e+1]);
-                distFwd += p1.distanceTo(p2);
-                e++;
-            }
-
-            const structureCoords = globalSmoothed.slice(s, e + 1);
-
-            if (structureCoords.length < 2) return;
-
-            if (cp.type === 'bridge') {
-                drawBridge(structureCoords, routeLayer, cp);
-            } else if (cp.type === 'tunnel') {
-                drawTunnel(structureCoords, routeLayer, cp);
-            }
+    function renderStructuresOnRoad(points, coords, routeLayer, totalKm) {
+        if (!points || !coords || coords.length < 2 || !routeLayer) return;
+        const cum = [0];
+        for (let i = 1; i < coords.length; i++) cum.push(cum[i - 1] + L.latLng(coords[i - 1]).distanceTo(L.latLng(coords[i])));
+        const k = totalKm ? cum[cum.length - 1] / (totalKm * 1000) : 1;
+        const at = m => {
+            let i = cum.findIndex(c => c >= m);
+            if (i <= 0) return coords[i === 0 ? 0 : coords.length - 1];
+            const t = (m - cum[i - 1]) / (cum[i] - cum[i - 1] || 1);
+            return [0, 1].map(d => coords[i - 1][d] + t * (coords[i][d] - coords[i - 1][d]));
+        };
+        // Yapı, tasarımdaki gerçek başlangıç ve bitiş istasyonları arasında çizilir.
+        points.filter(p => p.start_km !== undefined).forEach(p => {
+            const a = p.start_km * 1000 * k, b = p.end_km * 1000 * k;
+            const part = [at(a), ...coords.filter((_, i) => cum[i] > a && cum[i] < b), at(b)];
+            (p.type === 'tunnel' ? drawTunnel : drawBridge)(part, routeLayer, p);
         });
     }
 

@@ -26,6 +26,22 @@ function render3DMap() {
     }, 200);
 }
 
+/** Gerçek oranlı sahne: yatay ölçek metreden, düşey ölçek EXAG kat büyütülmüş. */
+const EXAG_3D = 2.5;
+function _frame3D(data) {
+    const g = data.elevation_grid, rows = g.length, cols = g[0].length;
+    let mn = Infinity, mx = -Infinity;
+    g.forEach(r => r.forEach(v => { if (v < mn) mn = v; if (v > mx) mx = v; }));
+    const [[s, w], [n, e]] = data.bounds;
+    const H = (n - s) * 111320, W = (e - w) * 111320 * Math.cos((n + s) / 2 * Math.PI / 180);
+    const k = 150 / Math.max(H, W);
+    return {
+        g, rows, cols, mn, mx, rng: (mx - mn) || 1, w: W * k, h: H * k,
+        X: c => (c / (cols - 1) - 0.5) * W * k, Z: r => (r / (rows - 1) - 0.5) * H * k,
+        Y: v => (v - mn) * k * EXAG_3D
+    };
+}
+
 function _build3D(container, data) {
     cleanup3D();
 
@@ -58,34 +74,17 @@ function _build3D(container, data) {
     }
 
     // Işıklar
-    const sun = new THREE.DirectionalLight(0xffeedd, 1.8);
+    const sun = new THREE.DirectionalLight(0xfff4e6, 0.85);
     sun.position.set(60, 120, 40);
     sun.castShadow = true;
     _scene.add(sun);
-    _scene.add(new THREE.DirectionalLight(0x88bbff, 0.5).translateX(-50).translateY(80));
-    _scene.add(new THREE.AmbientLight(0x445566, 0.6));
-    _scene.add(new THREE.HemisphereLight(0x88ccff, 0x335522, 0.3));
+    _scene.add(new THREE.DirectionalLight(0x88bbff, 0.15).translateX(-50).translateY(80));
+    _scene.add(new THREE.AmbientLight(0xffffff, 0.35));
+    _scene.add(new THREE.HemisphereLight(0x88ccff, 0x335522, 0.15));
 
     // ── ARAZİ OLUŞTUR ──
-    const grid = data.elevation_grid;
-    const rows = grid.length;
-    const cols = grid[0].length;
-
-    // Downsample
-    const step = Math.max(1, Math.ceil(Math.max(rows, cols) / 100));
-    const nR = Math.floor(rows / step);
-    const nC = Math.floor(cols / step);
-
-    // Min/Max
-    let mn = 1e9, mx = -1e9;
-    for (let r = 0; r < rows; r++) {
-        for (let c = 0; c < cols; c++) {
-            if (grid[r][c] < mn) mn = grid[r][c];
-            if (grid[r][c] > mx) mx = grid[r][c];
-        }
-    }
-    const rng = (mx - mn) || 1;
-    const Z = 25; // yükseklik abartma
+    const F = _frame3D(data);
+    const { g: grid, rows: nR, cols: nC, mn, mx, rng } = F;
 
     // ── BufferGeometry elle ──
     const verts = [];
@@ -94,14 +93,9 @@ function _build3D(container, data) {
 
     for (let ir = 0; ir < nR; ir++) {
         for (let ic = 0; ic < nC; ic++) {
-            const sr = Math.min(ir * step, rows - 1);
-            const sc = Math.min(ic * step, cols - 1);
-            const e = grid[sr][sc];
+            const e = grid[ir][ic];
             const t = (e - mn) / rng;
-
-            const x = ic - nC / 2;
-            const y = t * Z;
-            const z = ir - nR / 2;
+            const x = F.X(ic), y = F.Y(e), z = F.Z(ir);
 
             verts.push(x, y, z);
 
@@ -146,30 +140,24 @@ function _build3D(container, data) {
         const sk = Math.max(1, Math.floor(data.path_3d.length / 300));
         for (let i = 0; i < data.path_3d.length; i += sk) {
             const p = data.path_3d[i];
-            const px = (p.x / step) - nC / 2;
-            const pz = (p.y / step) - nR / 2;
-            const pe = ((p.z - 5) - mn) / rng;
-            const py = pe * Z + 0.6;
-            pts.push(new THREE.Vector3(px, py, pz));
+            pts.push(new THREE.Vector3(F.X(p.x), F.Y(p.z) + 0.3, F.Z(p.y)));
         }
-        // Son nokta
         const last = data.path_3d[data.path_3d.length - 1];
-        pts.push(new THREE.Vector3(
-            (last.x / step) - nC / 2,
-            (((last.z - 5) - mn) / rng) * Z + 0.6,
-            (last.y / step) - nR / 2
-        ));
+        pts.push(new THREE.Vector3(F.X(last.x), F.Y(last.z) + 0.3, F.Z(last.y)));
 
         if (pts.length >= 2) {
             const curve = new THREE.CatmullRomCurve3(pts);
 
             // Boru
-            const tubeGeo = new THREE.TubeGeometry(curve, pts.length * 3, 0.4, 8, false);
+            const tubeGeo = new THREE.TubeGeometry(curve, pts.length * 3, 0.45, 8, false);
             const tubeMat = new THREE.MeshStandardMaterial({
                 color: 0xff3333, emissive: 0xff1100, emissiveIntensity: 0.5,
                 roughness: 0.3, metalness: 0.1,
+                depthTest: false, transparent: true,      // tünel ve sırt arkası da görünsün
             });
-            _scene.add(new THREE.Mesh(tubeGeo, tubeMat));
+            const tube = new THREE.Mesh(tubeGeo, tubeMat);
+            tube.renderOrder = 2;
+            _scene.add(tube);
 
             // Glow
             const glGeo = new THREE.TubeGeometry(curve, pts.length * 3, 1.0, 6, false);
@@ -183,14 +171,10 @@ function _build3D(container, data) {
     }
 
     // ── KAMERA ──
-    const dist = Math.max(nC, nR) * 0.65;
-    _camera.position.set(dist, Z * 1.2, dist);
-    if (_controls) {
-        _controls.target.set(0, Z * 0.2, 0);
-        _controls.update();
-    } else {
-        _camera.lookAt(0, Z * 0.2, 0);
-    }
+    const dist = Math.max(F.w, F.h);
+    _camera.position.set(dist * 0.35, dist * 0.75, dist * 0.8);
+    if (_controls) { _controls.target.set(0, 0, 0); _controls.update(); }
+    else _camera.lookAt(0, 0, 0);
 
     // ── BİLGİ PANELİ ──
     const info = document.getElementById('info-3d');
@@ -200,7 +184,8 @@ function _build3D(container, data) {
             <div class="info-3d-row"><span>📏 Mesafe</span><strong>${r.distance_km || '—'} km</strong></div>
             <div class="info-3d-row"><span>⛰️ Min</span><strong>${Math.round(mn)} m</strong></div>
             <div class="info-3d-row"><span>🏔️ Maks</span><strong>${Math.round(mx)} m</strong></div>
-            <div class="info-3d-row"><span>📐 Eğim</span><strong>%${r.max_slope_pct || '—'}</strong></div>
+            <div class="info-3d-row"><span>↕️ Düşey ölçek</span><strong>×${EXAG_3D}</strong></div>
+            <div class="info-3d-row"><span>📐 Yol eğimi</span><strong>%${r.max_slope_pct || '—'}</strong></div>
             <div class="info-3d-row"><span>⬆️ Tırmanma</span><strong>${r.total_ascent_m || 0} m</strong></div>
             <div class="info-3d-row"><span>⬇️ İniş</span><strong>${r.total_descent_m || 0} m</strong></div>
         `;
@@ -215,7 +200,9 @@ function _build3D(container, data) {
     loop();
 
     // Resize
-    window.addEventListener('resize', () => {
+    window.onresize3d && window.removeEventListener('resize', window.onresize3d);
+    window.addEventListener('resize', window.onresize3d = () => {
+        if (!_renderer) return;
         const rr = container.getBoundingClientRect();
         _camera.aspect = (rr.width || W) / (rr.height || H);
         _camera.updateProjectionMatrix();
@@ -268,6 +255,7 @@ function show3DError(msg) {
 
 function cleanup3D() {
     if (_animId) cancelAnimationFrame(_animId);
+    stopFlyover();
     if (_renderer) { _renderer.dispose(); _renderer.forceContextLoss(); }
     if (_controls) _controls.dispose();
     const c = document.getElementById('plot-3d');
@@ -296,26 +284,10 @@ function startFlyover() {
         return;
     }
 
-    // Rota noktalarından curve oluştur
-    const grid = data.elevation_grid;
-    const rows = grid.length, cols = grid[0].length;
-    const step = Math.max(1, Math.ceil(Math.max(rows, cols) / 100));
-    const nR = Math.floor(rows / step), nC = Math.floor(cols / step);
-    let mn = 1e9, mx = -1e9;
-    for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) { if (grid[r][c] < mn) mn = grid[r][c]; if (grid[r][c] > mx) mx = grid[r][c]; }
-    const rng = (mx - mn) || 1;
-    const Z = 25;
-
-    const flyPts = [];
+    const F = _frame3D(data);
     const sk = Math.max(1, Math.floor(data.path_3d.length / 200));
-    for (let i = 0; i < data.path_3d.length; i += sk) {
-        const p = data.path_3d[i];
-        const px = (p.x / step) - nC / 2;
-        const pz = (p.y / step) - nR / 2;
-        const pe = ((p.z - 5) - mn) / rng;
-        const py = pe * Z + 8; // Rota üzerinden 8 birim yukarıda uçuş
-        flyPts.push(new THREE.Vector3(px, py, pz));
-    }
+    const flyPts = data.path_3d.filter((_, i) => i % sk === 0)
+        .map(p => new THREE.Vector3(F.X(p.x), F.Y(p.z) + 4, F.Z(p.y)));
 
     if (flyPts.length < 3) return;
     _flyoverCurve = new THREE.CatmullRomCurve3(flyPts);

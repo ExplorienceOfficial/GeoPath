@@ -10,7 +10,6 @@ Alt sistemler:
   5. KGM Bütçe entegrasyonu (2024-2028 OVP)
 """
 
-import math
 from datetime import datetime
 
 
@@ -26,9 +25,6 @@ KGM_BUDGET = {
     2028: {"total_billion_tl": 501.0, "maintenance_pct": 25},
 }
 
-# TÜFE hedef artış oranları
-INFLATION_TARGETS = {2024: 0.33, 2025: 0.25, 2026: 0.18, 2027: 0.14, 2028: 0.10}
-DEFAULT_DISCOUNT_RATE = 0.08  # % (Reel iskonto oranı)
 
 # AASHTO / Literatür Karayolu Kullanıcı Maliyetleri (TL / araç-km - 2026 Projeksiyonu)
 # %X Yakıt, %Y Zaman, %Z Amortisman dengesini tasarım hızına (Design Speed) ve yol sınıfına göre ayarlar
@@ -47,212 +43,95 @@ AASHTO_USER_COSTS = {
 }
 
 
-def calculate_lcca(route, construction_data=None, analysis_period_years=20, discount_rate=None, detailed_params=None):
+def _agency_npv(initial, routine, periodic, rehab, interval, years, rate):
+    """İdare maliyetinin bugünkü değeri. Sabit fiyat + reel iskonto (enflasyon ayrıca eklenmez)."""
+    total = initial
+    for y in range(1, years + 1):
+        cost = routine + periodic + (rehab if y % interval == 0 and y < years else 0)
+        total += cost / (1 + rate) ** y
+    return total
+
+
+def calculate_lcca(route, construction_data=None, analysis_period_years=20, discount_rate=None,
+                   detailed_params=None, aadt=None, road_class="devlet_yolu_2", lanes=2):
     """
-    Yaşam Döngü Maliyet Analizi (YDMA).
-    
-    Parameters
-    ----------
-    route : dict — Rota analiz sonuçları
-    construction_data : dict — İnşaat modülü verileri (opsiyonel)
-    analysis_period_years : int — Analiz periyodu (varsayılan 20)
-    discount_rate : float — Reel iskonto oranı (varsayılan %8)
-    detailed_params : dict — UI'dan gelen detaylı analiz parametreleri
-    
-    Returns
-    -------
-    dict: {npv, eac, cost_breakdown, yearly_projection, scenarios, tig}
+    Yaşam Döngü Maliyet Analizi (YDMA) — sabit fiyatlarla, reel iskonto oranıyla.
+    İdare maliyeti (yatırım + bakım) ile kullanıcı maliyeti (TİG) ayrı raporlanır.
     """
-    if discount_rate is None:
-        discount_rate = DEFAULT_DISCOUNT_RATE
-    
-    distance_km = route.get("distance_km", 1)
-    cost_million_tl = route.get("cost_million_tl", 0)
-    risk_score = route.get("risk_score", 0)
-    
-    # ── 1. İLK YATIRIM MALİYETİ ──
-    initial_cost = cost_million_tl  # Milyon TL
-    
-    # ── 2. BAKIM-ONARIM MALİYETLERİ ──
-    # Risk'e göre yıllık bakım maliyeti tahmini (KGM 2026 birim fiyatları bazında)
-    annual_routine = distance_km * 0.42  # Rutin bakım: ~420K TL/km/yıl
-    annual_periodic = distance_km * 0.13  # Periyodik bakım: ~130K TL/km/yıl
-    
-    # Risk çarpanı
-    risk_factor = 1.0 + (risk_score / 100) * 0.6
-    annual_routine *= risk_factor
-    annual_periodic *= risk_factor
-    
-    # Rehabilitasyon maliyetleri (her 7 yılda bir)
-    rehab_cost = distance_km * 5.8  # ~5.8M TL/km (2026 birim fiyat)
-    
-    # ── 3. TAŞIT İŞLETME GİDERLERİ (TİG) — AASHTO MODELİ ──
-    # Rotanın zorluğuna (risk ve eğim) göre potansiyel yol standardı (hız profili) tahmini
-    if risk_score < 25:
-        target_class = "motorway"   # Düz ova, sıfır risk -> Otoyol (Min Zaman Maliyeti)
-    elif risk_score < 50:
-        target_class = "primary"    # Standart devlet yolu (Optimum VOC durumu)
-    elif risk_score < 75:
-        target_class = "secondary"  # Biraz virajlı, engebeli (Yüksek yakıt, düşük hız)
-    else:
-        target_class = "tertiary"   # Dik dağ geçidi (Ağır amortisman ve çok yüksek zaman kaybı)
-        
-    voc = AASHTO_USER_COSTS[target_class]
-    
-    # KGM AADT (Yıllık Ortalama Günlük Trafik) Entegrasyonu
-    avg_aadt = 5000
-    if detailed_params and "aadt" in detailed_params:
-        avg_aadt = detailed_params["aadt"]
+    from engine import unit_prices as U
+    rate = U.REAL_DISCOUNT if discount_rate is None else discount_rate
+    years = analysis_period_years
+    km = route.get("distance_km", 1)
+    initial = route.get("cost_million_tl", 0)
+    aadt = aadt or (detailed_params or {}).get("aadt") or U.DEFAULT_AADT.get(road_class, 5000)
 
-    annual_vkm = avg_aadt * 365 * distance_km  # Yıllık toplam araç-km
-    
-    tig_per_year = {
-        "fuel": round(annual_vkm * voc["fuel"] / 1e6, 2),
-        "tire": round(annual_vkm * voc["tire"] / 1e6, 2),
-        "maintenance": round(annual_vkm * voc["maintenance"] / 1e6, 2),
-        "time_cost": round(annual_vkm * voc["time_cost"] / 1e6, 2),
-        "depreciation": round(annual_vkm * voc["depreciation"] / 1e6, 2),
-    }
-    annual_tig_total = sum(tig_per_year.values())
-    
-    # ── 4. NET BUGÜNKÜ DEĞER (NBD) HESABI ──
-    yearly_costs = []
-    npv_total = initial_cost  # İlk yatırım zaten yıl 0
-    
-    for year in range(1, analysis_period_years + 1):
-        yearly = annual_routine + annual_periodic
-        
-        # Rehabilitasyon yılları
-        if year % 7 == 0:
-            yearly += rehab_cost
-        
-        # Enflasyon ayarlı maliyet
-        inflation = 1.0
-        for y in range(year):
-            yr = datetime.now().year + y
-            inf_rate = INFLATION_TARGETS.get(yr, 0.10)
-            inflation *= (1 + inf_rate)
-        
-        nominal_cost = yearly * inflation
-        
-        # Bugünkü değere indirgeme
-        pv_factor = 1 / (1 + discount_rate) ** year
-        pv_cost = nominal_cost * pv_factor
-        pv_tig = annual_tig_total * inflation * pv_factor
-        
-        npv_total += pv_cost
-        
-        yearly_costs.append({
-            "year": year,
-            "calendar_year": datetime.now().year + year,
-            "routine_m": round(annual_routine * inflation, 2),
-            "periodic_m": round(annual_periodic * inflation, 2),
-            "rehab_m": round(rehab_cost * inflation, 2) if year % 7 == 0 else 0,
-            "total_nominal_m": round(nominal_cost, 2),
-            "pv_cost_m": round(pv_cost, 2),
-            "tig_m": round(annual_tig_total * inflation, 2),
-            "pv_tig_m": round(pv_tig, 2),
-        })
-    
-    npv_total = round(npv_total, 2)
-    
-    # ── 5. YILLIK EŞDEĞER MALİYET (EAC) ──
-    if discount_rate > 0:
-        annuity_factor = (discount_rate * (1 + discount_rate) ** analysis_period_years) / \
-                         ((1 + discount_rate) ** analysis_period_years - 1)
-    else:
-        annuity_factor = 1 / analysis_period_years
-    eac = round(npv_total * annuity_factor, 2)
-    
-    # ── 6. SENARYO KARŞILAŞTIRMA (What-if) ──
-    scenarios = _generate_scenarios(route, analysis_period_years, discount_rate)
-    
-    return {
-        "npv_million_tl": npv_total,
-        "eac_million_tl": eac,
-        "initial_cost_million_tl": initial_cost,
-        "analysis_period_years": analysis_period_years,
-        "discount_rate_pct": round(discount_rate * 100, 1),
-        "cost_breakdown": {
-            "initial": initial_cost,
-            "routine_annual": round(annual_routine, 2),
-            "periodic_annual": round(annual_periodic, 2),
-            "rehab_per_cycle": round(rehab_cost, 2),
-            "tig_annual": round(annual_tig_total, 2),
-        },
-        "tig_components": tig_per_year,
-        "yearly_projection": yearly_costs,
-        "scenarios": scenarios,
-        "summary": f"Toplam yaşam döngü maliyeti (NBD): {npv_total} M₺ | "
-                   f"Yıllık eşdeğer: {eac} M₺ | "
-                   f"İlk yatırım payı: %{round(initial_cost / npv_total * 100, 1) if npv_total > 0 else 0}",
-    }
+    lf = lanes / 2
+    risk_factor = 1.0 + route.get("risk_score", 0) / 100 * 0.6   # zor arazide bakım pahalıdır
+    routine = km * U.ROUTINE_MAINT_KM * lf * risk_factor
+    periodic = km * U.PERIODIC_MAINT_KM * lf * risk_factor
+    rehab = km * U.REHAB_KM * lf
 
+    # Taşıt işletme gideri: yol sınıfına ve yolun gerçek ortalama eğimine göre
+    voc = AASHTO_USER_COSTS[U.VOC_PROFILE.get(road_class, "primary")]
+    grade = route.get("avg_grade_pct", 0) / 100
+    fuel_factor = 1 + 8 * max(0.0, grade - 0.03)
+    vkm = aadt * 365 * km
+    tig = {k: round(vkm * v * (fuel_factor if k == "fuel" else 1) / 1e6, 2) for k, v in voc.items()}
+    tig_year = sum(tig.values())
 
-def _generate_scenarios(route, period, discount_rate):
-    """What-if senaryo üretici."""
-    base_cost = route.get("cost_million_tl", 0)
-    distance = route.get("distance_km", 1)
-    
-    scenarios = [
-        {
-            "name": "Erken Müdahale (Koruyucu Bakım)",
-            "icon": "🟢",
-            "description": "Her 3 yılda bir koruyucu bakım yapılması durumu",
-            "initial_multiplier": 1.05,
-            "annual_multiplier": 0.7,
-            "rehab_interval": 10,
-            "npv_factor": 0.82,
-        },
-        {
-            "name": "Standart Bakım (Mevcut)",
-            "icon": "🟡",
-            "description": "KGM standart bakım programına göre",
-            "initial_multiplier": 1.0,
-            "annual_multiplier": 1.0,
-            "rehab_interval": 7,
-            "npv_factor": 1.0,
-        },
-        {
-            "name": "Ertelenmiş Bakım",
-            "icon": "🔴",
-            "description": "Bakım %30 ertelenirse — bütçe kısıtı senaryosu",
-            "initial_multiplier": 0.95,
-            "annual_multiplier": 1.5,
-            "rehab_interval": 5,
-            "npv_factor": 1.35,
-        },
+    npv = _agency_npv(initial, routine, periodic, rehab, 10, years, rate)
+    tig_npv = tig_year * U.annuity(rate, years)
+    yearly, cum = [], initial
+    for y in range(1, years + 1):
+        r = rehab if y % 10 == 0 and y < years else 0
+        pv = (routine + periodic + r) / (1 + rate) ** y
+        cum += pv
+        yearly.append({"year": y, "calendar_year": datetime.now().year + y, "routine_m": round(routine, 2),
+                       "periodic_m": round(periodic, 2), "rehab_m": round(r, 2),
+                       "total_m": round(routine + periodic + r, 2), "pv_cost_m": round(pv, 2),
+                       "cumulative_pv_m": round(cum, 2), "tig_m": round(tig_year, 2)})
+
+    # Senaryolar aynı nakit akışı modelinden, farklı bakım politikalarıyla hesaplanır.
+    specs = [
+        ("Erken Müdahale (Koruyucu Bakım)", "🟢", "Periyodik bakım 2 katına çıkar, ağır onarım 15. yıla ötelenir",
+         1.0, 2.0, 0.9, 15),
+        ("Standart Bakım", "🟡", "Rutin + periyodik bakım, 10. yılda üstyapı yenileme", 1.0, 1.0, 1.0, 10),
+        ("Ertelenmiş Bakım", "🔴", "Periyodik bakım yapılmaz; üstyapı 6 yılda bir %35 daha pahalıya yenilenir",
+         1.25, 0.0, 1.35, 6),
     ]
-    
-    for s in scenarios:
-        s["npv_million_tl"] = round(base_cost * (1 + period * 0.08) * s["npv_factor"], 1)
-        s["savings_vs_deferred"] = round(
-            scenarios[-1]["npv_factor"] * base_cost * (1 + period * 0.08)
-            - s["npv_factor"] * base_cost * (1 + period * 0.08), 1
-        ) if s["name"] != "Ertelenmiş Bakım" else 0
-    
-    return scenarios
+    scen = [{"name": n, "icon": i, "description": d, "npv_million_tl": round(
+             _agency_npv(initial, routine * a, periodic * b, rehab * c, iv, years, rate), 1)}
+            for n, i, d, a, b, c, iv in specs]
+    for s in scen:
+        s["savings_vs_deferred"] = round(scen[-1]["npv_million_tl"] - s["npv_million_tl"], 1)
 
-
-def budget_impact_analysis(route, year=2025):
-    """
-    Proje maliyetinin KGM yıllık bütçesine etkisi.
-    """
-    budget = KGM_BUDGET.get(year, KGM_BUDGET[2025])
-    cost = route.get("cost_million_tl", 0)
-    total_budget_m = budget["total_billion_tl"] * 1000
-    maintenance_budget_m = total_budget_m * budget["maintenance_pct"] / 100
-    
+    eac = npv / U.annuity(rate, years)
     return {
-        "year": year,
-        "total_budget_billion": budget["total_billion_tl"],
-        "maintenance_budget_billion": round(maintenance_budget_m / 1000, 2),
-        "project_cost_m": cost,
-        "budget_impact_pct": round(cost / total_budget_m * 100, 4),
-        "maintenance_impact_pct": round(cost / maintenance_budget_m * 100, 3),
-        "summary": f"{year} bütçesinin %{round(cost / total_budget_m * 100, 3)}'ine karşılık gelir.",
+        "npv_million_tl": round(npv, 1), "eac_million_tl": round(eac, 1),
+        "user_cost_npv_million_tl": round(tig_npv, 1), "total_npv_million_tl": round(npv + tig_npv, 1),
+        "initial_cost_million_tl": initial, "analysis_period_years": years,
+        "discount_rate_pct": round(rate * 100, 1), "aadt": aadt,
+        "cost_breakdown": {"initial": initial, "routine_annual": round(routine, 2),
+                           "periodic_annual": round(periodic, 2), "rehab_per_cycle": round(rehab, 2),
+                           "tig_annual": round(tig_year, 2)},
+        "tig_components": tig, "yearly_projection": yearly, "scenarios": scen,
+        "summary": f"İdare maliyeti (NBD): {npv:.1f} M₺ | Yıllık eşdeğer: {eac:.1f} M₺ | "
+                   f"Kullanıcı maliyeti (NBD): {tig_npv:.1f} M₺ (YOGT {aadt})",
     }
 
+
+def budget_impact_analysis(route, year=None):
+    """Proje maliyetinin KGM yıllık bütçesine oranı."""
+    year = min(max(year or datetime.now().year, min(KGM_BUDGET)), max(KGM_BUDGET))
+    budget = KGM_BUDGET[year]
+    cost = route.get("cost_million_tl", 0)
+    total = budget["total_billion_tl"] * 1000
+    maint = total * budget["maintenance_pct"] / 100
+    return {"year": year, "total_budget_billion": budget["total_billion_tl"],
+            "maintenance_budget_billion": round(maint / 1000, 2), "project_cost_m": cost,
+            "budget_impact_pct": round(cost / total * 100, 3),
+            "maintenance_impact_pct": round(cost / maint * 100, 2),
+            "summary": f"{year} bütçesinin %{cost / total * 100:.2f}'i."}
 
 
 def calculate_cell_lcca(grade, is_on_road, is_diagonal, risk_score, 

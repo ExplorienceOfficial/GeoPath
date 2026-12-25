@@ -30,7 +30,7 @@ CED_COST_BASE = 0.5     # Temel ÇED rapor maliyeti
 CED_COST_PER_KM = 0.02  # km başına ek maliyet
 
 
-def generate_eia_report(route, layers, bounds, grid_size):
+def generate_eia_report(route, layers, bounds, grid_size, platform_width_m=ROAD_WIDTH_M - 15):
     """
     Çevresel Etki Değerlendirmesi (ÇED) raporu üretir.
 
@@ -55,11 +55,13 @@ def generate_eia_report(route, layers, bounds, grid_size):
     vegetation = layers.get("vegetation", np.zeros((gs, gs)))
     hydrology = layers.get("hydrology", np.zeros((gs, gs)))
     settlement = layers.get("settlement", np.zeros((gs, gs)))
+    landcover = layers.get("landcover", np.zeros((gs, gs)))
 
     lat_range = bounds[1][0] - bounds[0][0]
     lng_range = bounds[1][1] - bounds[0][1]
 
     # ── Güzergah tampon bölgesi üzerindeki etkileri hesapla ──
+    total_width_m = platform_width_m + 15 + BUFFER_WIDTH_M
     total_cells = 0
     forest_cells = 0
     farm_cells = 0
@@ -77,7 +79,8 @@ def generate_eia_report(route, layers, bounds, grid_size):
         x = max(0, min(gs - 1, x))
 
         # Tampon bölge (yol + çevre etki alanı)
-        buffer_cells = 3
+        cell_m = lat_range * 111320 / (gs - 1)
+        buffer_cells = max(1, int(round(total_width_m / 2 / cell_m)))
         for dy in range(-buffer_cells, buffer_cells + 1):
             for dx in range(-buffer_cells, buffer_cells + 1):
                 ny, nx = y + dy, x + dx
@@ -89,7 +92,7 @@ def generate_eia_report(route, layers, bounds, grid_size):
 
                     if veg_val > 0.6:
                         forest_cells += 1
-                    elif veg_val > 0.3:
+                    elif 0.35 < float(landcover[ny, nx]) < 0.85:
                         farm_cells += 1
                     if hydro_val > 0.5:
                         water_cells += 1
@@ -97,8 +100,7 @@ def generate_eia_report(route, layers, bounds, grid_size):
                         settlement_cells += 1
 
     # Alanları hektara çevir (yaklaşık)
-    total_width_m = ROAD_WIDTH_M + BUFFER_WIDTH_M
-    total_area_ha = round(distance_km * total_width_m / 10000, 2)
+    total_area_ha = round(distance_km * 1000 * total_width_m / 10000, 1)
 
     if total_cells == 0:
         total_cells = 1

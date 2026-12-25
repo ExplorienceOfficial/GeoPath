@@ -17,8 +17,8 @@ function renderRouteInspector(r) {
                 km: cp.km || 0,
                 lat: cp.lat,
                 lng: cp.lng,
-                type: cp.type || 'info',
-                icon: cp.icon || '📍',
+                type: ['danger', 'warning', 'success', 'info'].includes(cp.type) ? cp.type : cp.type === 'settlement' ? 'warning' : 'engineering',
+                icon: `<span class="material-icons-round" style="font-size:18px;color:var(--t2)">${cp.icon || 'place'}</span>`,
                 title: cp.title || 'Kritik Nokta',
                 description: cp.description || '',
                 source: 'Kritik Nokta Analizi',
@@ -93,8 +93,8 @@ function renderRouteInspector(r) {
     }
 
     // 5. Yapı tespitleri (Köprü, Tünel, Viyadük)
-    if (r.structures && r.structures.items && r.structures.items.length) {
-        r.structures.items.forEach(s => {
+    if (r.structures?.length) {
+        r.structures.forEach(s => {
             items.push({
                 km: s.km || 0,
                 lat: s.lat || 0,
@@ -106,7 +106,7 @@ function renderRouteInspector(r) {
                 details: {
                     'Tip': s.type_label || s.type,
                     'Uzunluk': `${s.length_m || '?'} m`,
-                    'Maliyet': s.cost ? `${s.cost} M₺` : '-'
+                    'Maliyet': s.existing ? 'Mevcut yapı' : `${s.cost_million_tl} M₺`
                 },
                 source: 'Yapı Tespiti',
                 category: 'structure'
@@ -174,12 +174,11 @@ function renderRouteInspector(r) {
                 lng: v.lng || 0,
                 type: 'warning',
                 icon: '⚖️',
-                title: `KGM İhlali: ${v.parameter || ''}`,
-                description: v.message || v.description || '',
+                title: `KGM İhlali: ${v.title}`,
+                description: `${v.detail} ${v.recommendation || ''}`,
                 details: {
-                    'Parametre': v.parameter || '-',
-                    'Gerçek': v.actual || '-',
-                    'Standart': v.required || '-'
+                    'Ölçülen': v.measured || '-',
+                    'Standart': v.standard || '-'
                 },
                 source: 'KGM Standart Kontrolü',
                 category: 'compliance'
@@ -191,10 +190,10 @@ function renderRouteInspector(r) {
     if (r.horizontal_alignment?.feasibility?.violations) {
         r.horizontal_alignment.feasibility.violations.forEach(v => {
             items.push({
-                km: 0, lat: 0, lng: 0,
+                km: (v.station_m || 0) / 1000, lat: v.lat || 0, lng: v.lng || 0,
                 type: 'warning', icon: '↩️',
-                title: `Yatay Aliyman İhlali`,
-                description: typeof v === 'string' ? v : (v.message || ''),
+                title: `Yatay geometri: ${v.title}`,
+                description: v.detail || '',
                 source: 'Geometrik Doğrulama',
                 category: 'alignment'
             });
@@ -203,10 +202,10 @@ function renderRouteInspector(r) {
     if (r.vertical_alignment?.feasibility?.violations) {
         r.vertical_alignment.feasibility.violations.forEach(v => {
             items.push({
-                km: 0, lat: 0, lng: 0,
+                km: (v.station_m || 0) / 1000, lat: v.lat || 0, lng: v.lng || 0,
                 type: 'warning', icon: '📐',
-                title: `Düşey Aliyman İhlali`,
-                description: typeof v === 'string' ? v : (v.message || ''),
+                title: `Düşey geometri: ${v.title}`,
+                description: v.detail || '',
                 source: 'Geometrik Doğrulama',
                 category: 'alignment'
             });
@@ -256,12 +255,12 @@ function renderRouteInspector(r) {
                          item.type === 'engineering' ? 'sev-eng' :
                          item.type === 'success' ? 'sev-success' : 'sev-info';
 
-        h += `<div class="ri-card" data-idx="${idx}" data-type="${item.type}" data-text="${(item.title + ' ' + item.description + ' ' + item.source).toLowerCase()}">
+        h += `<div class="ri-card" data-idx="${idx}" data-type="${item.type}" data-text="${esc((item.title + ' ' + item.description + ' ' + item.source).toLowerCase())}">
             <div class="ri-card-head">
                 <div class="ri-severity ${sevClass}"></div>
                 <span class="ri-card-icon">${item.icon}</span>
                 <div class="ri-card-info">
-                    <div class="ri-card-title">${item.title}</div>
+                    <div class="ri-card-title">${esc(item.title)}</div>
                     <div class="ri-card-meta">
                         <span class="ri-card-km">KM ${item.km.toFixed(1)}</span>
                         <span>${item.source}</span>
@@ -279,7 +278,7 @@ function renderRouteInspector(r) {
         h += `</div>
             </div>
             <div class="ri-card-detail">
-                <p>${item.description}</p>`;
+                <p>${esc(item.description)}</p>`;
 
         // Detay satırları
         if (item.details) {

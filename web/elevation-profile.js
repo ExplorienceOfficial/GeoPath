@@ -33,12 +33,14 @@
         profileData = data;
         earthworksData = earthworks || null;
         panel.classList.remove('hidden');
+        document.body.classList.add('profile-open');
         renderStats();
         requestAnimationFrame(draw);
     };
 
     window.hideElevationProfile = function () {
         panel.classList.add('hidden');
+        document.body.classList.remove('profile-open');
         profileData = [];
         earthworksData = null;
         if (epMarker && window.map) { window.map.removeLayer(epMarker); epMarker = null; }

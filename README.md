@@ -1,62 +1,73 @@
-# 🛣️ GeoPath PRO - KGM Dijital İkiz Ekosistemi
+# 🛣️ GeoPath PRO — Karayolu Güzergâh Ön Tasarım Aracı
 
-![Version](https://img.shields.io/badge/version-3.0_PRO-blue)
-![Python](https://img.shields.io/badge/Python-3.11+-e3b21c?logo=python)
-![Leaflet](https://img.shields.io/badge/Leaflet.js-Interactive_Map-199900)
-![ThreeJS](https://img.shields.io/badge/Three.js-3D_Terrain-black)
-![License](https://img.shields.io/badge/License-MIT-green)
+Haritada iki nokta seçin; GeoPath gerçek arazi verisini indirir, en uygun koridoru bulur ve **yatay + düşey
+geometrisi kurulmuş, metrajı ve maliyeti çıkarılmış** bir yol ön tasarımı üretir.
 
-**GeoPath PRO**, Türkiye karayolu ağının planlanması, analizi ve mühendislik değerlendirme süreçleri için geliştirilmiş, gerçek CBS (Coğrafi Bilgi Sistemleri) verilerine dayanan, **Q-Learning** destekli akıllı bir güzergah optimizasyon ve Karar Destek aracıdır.
+> Ön fizibilite aracıdır. Birim fiyatlar ve zemin katmanı varsayım/tahmindir; kesin proje, keşif veya jeoteknik
+> etüt yerine geçmez.
 
-Sistem, **Karayolları Genel Müdürlüğü (KGM)** mühendislik standartlarını, yapısal ömür senaryolarını (LCCA) ve açıklanabilir yapay zekayı (XAI) tek bir platformda birleştirir.
+## Ne yapar?
 
-## ✨ Öne Çıkan Özellikler
+| Adım | Yöntem | Kod |
+|---|---|---|
+| Veri | Yükseklik (~30 m), OpenStreetMap, USGS/AFAD, NASA FIRMS, Open-Meteo — paralel, önbellekli | `engine/real_data/` |
+| Koridor | Yön durumlu A* (16 yön, Numba); maliyet = yaşam döngüsü maliyeti (M₺) | `engine/pathfinder.py` |
+| Yatay tasarım | Klotoid–daire–klotoid kurplar, asgari yarıçap, dever, görüş mesafesi | `engine/alignment.py` |
+| Düşey tasarım | Doğrusal programlama ile kırmızı kot; eğim ve K değeri kısıt olarak | `engine/profile.py` |
+| Sanat yapıları | Akarsu kesişiminden köprü/menfez, kot farkından viyadük/tünel | `engine/structures.py` |
+| Maliyet | Metraj × birim fiyat (`engine/unit_prices.py`) | `engine/costing.py` |
+| Kavşaklar | Trafik ve hıza göre dönel/köprülü tip, görüş mesafesi, tünel ve kavşak aralığı denetimi | `engine/junctions.py` |
+| Karşılaştırma | Mevcut yolu iyileştirme / yeni yol, çok kriterli analiz | `engine/strategy_selector.py` |
 
-- **🧠 Q-Learning & A* Pathfinding:** Arazi yüksekliği ve engellere (eğim, göl, şehir, deprem hattı) duyarlı akıllı rotalama.
-- **🚥 KGM Tasarım Standartları Kontrolü:** KGM 2022 Karayolu Tasarım El Kitabı'na uygunluk kontrolü (Eğim, Kurp, Dever, Boyuna Profil ihlal ve uyarıları).
-- **🛤️ Üstyapı Yönetim Sistemi (ÜYS):** PCI, IRI/FWD modellemeleri ve HDM-4 altyapısı ile AASHTO 93 esnek üstyapı kalınlık optimizasyonu.
-- **💰 LCCA (Yaşam Döngü Maliyeti):** 20 yıllık yakıt, bakım, amortisman (Kullanıcı Maliyeti) ve OVP Bütçe Projeksiyonu simülatörü.
-- **🏔️ 3D Arazi Gösterimi (Three.js):** NASA SRTM verisinden elde edilen topografyayı güzergah ile birlikte tarayıcıda 3 boyutlu interaktif izleme.
-- **📡 Açıklanabilir AI (XAI):** "Neden bu rota seçildi?" sorusuna insan dilinde topografik, hidrolojik ve sismik gerekçelerle cevap üreten rapor paneli.
-- **🚨 Gerçek Zamanlı Risk Katmanları:** 
-  - **NASA FIRMS** (Canlı uydu yangın tespiti)
-  - **USGS & AFAD** (Küresel ve Türkiye Yerel Deprem Birleşik Veritabanı)
-  - **OpenStreetMap & CORINE** (Hidroloji, taşkın alanları, yerleşik düzen)
+Ayrıca: rota sürükleyerek düzenleme ve yeniden hesap, ısı haritaları, 3B model, YDMA, AASHTO 93 üstyapı, şerit ve
+hizmet seviyesi, ÇED ön değerlendirme, heyelan/çığ, trafik güvenliği, PDF rapor.
 
-## 🏗️ Mimari ve Teknolojiler
+**Dışa aktarma:** `.geopath`, KMZ, DXF (UTM metre, plan + boykesit), SVG, LandXML 1.2, istasyon raporu, metraj tablosu (Excel/CSV), PDF.
+**İçe aktarma:** GeoJSON / KML / KMZ (sit alanı ve askeri bölge geçilemez olur, fay sismik riski artırır).
 
-| Bileşen                    | Teknoloji                           |
-|----------------------------|-------------------------------------|
-| **Backend / Analiz Engine**| Python (Eel, NumPy, SciPy)          |
-| **Kullanıcı Arayüzü (UI)** | HTML5, Vanilla JS, Glassmorphism CSS|
-| **Haritacılık (2D & 3D)**  | Leaflet.js, CartoDB/Voyager, Three.js  |
-| **Veri Kaynakları**        | Overpass API (OSM), Elevation-API, AFAD, USGS |
+## Kurulum
 
-## 🚀 Kurulum
+Python 3.11+ ve Chrome veya Edge gerekir. Windows'ta **`GeoPath.bat`** dosyasına çift tıklayın: ilk açılışta
+kurulumu yapar, sonra uygulamayı başlatır. Elle kurulum:
 
-1. Repoyu bilgisayarınıza klonlayın:
-   ```bash
-   git clone https://github.com/ExplorienceOfficial/GeoPath.git
-   cd GeoPath
-   ```
+```bash
+python -m venv .venv
+.venv\Scripts\activate
+pip install -r requirements.txt
+python main.py
+```
 
-2. Python kütüphanelerini kurun (Virtual Environment önerilir):
-   ```bash
-   pip install -r requirements.txt
-   ```
+İlk açılışta demo hesaplar oluşturulur (`user` / `user123`). Parola değiştirmek için: `python -m engine.auth user`
 
-3. Uygulamayı başlatın:
-   ```bash
-   python main.py
-   ```
+## Kullanım
 
-## 📖 Nasıl Kullanılır?
+1. Haritaya tıklayarak veya arama kutusundan başlangıç ve bitişi seçin; isterseniz durak ekleyin.
+2. Dişli menüsünden öncelik, yol sınıfı ve mevsimi ayarlayın.
+3. **Analiz Et** → hızlı (otomatik) veya detaylı (KGM parametreleri) mod. 20 km'lik hat tipik olarak 10–15 sn sürer.
+4. **Rotayı Düzenle** ile noktaları sürükleyin; tasarım ve maliyet yeniden hesaplanır.
 
-1. Harita üzerinde **Türkiye sınırları** içerisinde herhangi bir Başlangıç (yeşil) ve Bitiş (kırmızı) noktası seçin. Toolbar üzerindeki akıllı arama çubuğu üzerinden de adres girebilirsiniz.
-2. Dilerseniz araya "Durak Ekle" ile birden çok nokta koyun.
-3. **Mevsimsel Şartları** (Kış: zemin sertleşir maliyet artar, İlkbahar: taşkın riski artar) ve **Profil Stratejisini** (Dengeli, Ekonomik, En Güvenli, En Kısa) ayarlayın.
-4. **Analiz Et** butonuna bastığınızda, sistem NASA'dan topografyayı ve bölgedeki tüm güncel jeolojik/jeofizik verileri çekip A* algoritmasını çalıştırır.
-5. Sol menü üzerinden *Risk Analizi*, *KGM Standartları*, *Maliyet Analizi* veya *Veri Kaynakları* gibi detaylı KGM raporlarına erişebilir, **3D Modeline** geçerek rotayı üç boyutlu arazisinde görebilirsiniz.
+## Birim fiyatlar ve veri anahtarı
 
----
+**Ayarlar → Birim Fiyatlar** ekranındaki 25 kalem varsayımdır; güncel KGM listesiyle değiştirin. Değişiklik hem güzergâh
+seçimini hem maliyeti etkiler, `data/settings.json` içinde saklanır ve git'e girmez. Yangın katmanı için ücretsiz
+NASA FIRMS anahtarı da aynı ekrana girilir; anahtar yoksa katman "Alınamadı" görünür.
+
+## Sabit kurallar
+
+- Yol eğimi hiçbir koşulda %8'i geçmez (`MAX_GRADE_CAP`). Uç kota bu eğimle ulaşılamıyorsa sonuç ihlal olarak bildirilir.
+- Mevcut yolu kullanan seçenek, kullandığı oranda ek puan alır (`BROWNFIELD_BONUS`).
+- Alınamayan veri rastgele sayıyla doldurulmaz; Veri Kaynakları panelinde "Alınamadı" görünür.
+
+## Geliştirme
+
+```bash
+pip install -r requirements-dev.txt
+python -m pytest tests -q
+```
+
+Testler internet gerektirmez ve her push'ta GitHub Actions'ta çalışır. Motor arayüzsüz de çağrılabilir: `from engine.pipeline import analyze`.
+Ortam değişkenleri: `NASA_FIRMS_KEY`, `GEOPATH_PORT`, `GEOPATH_HEADLESS=1` (tarayıcı açmadan sunucu).
+
+Harita verisi © OpenStreetMap katkıcıları (ODbL).
+
 *Geliştirme: Explorience Co.*
