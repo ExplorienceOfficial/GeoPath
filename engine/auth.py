@@ -17,7 +17,9 @@ import os
 import secrets
 import time
 
-USERS_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "users.json")
+DATA_DIR = (os.environ.get("GEOPATH_DATA_DIR")
+            or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data"))
+USERS_FILE = os.path.join(DATA_DIR, "users.json")
 ITERATIONS = 200_000
 _DEMO = (("admin", "admin123", "admin", "Sistem Yöneticisi"), ("user", "user123", "engineer", "Mühendis"),
          ("kgm", "kgm2026", "kgm_admin", "KGM Yetkilisi"))

@@ -1,0 +1,18 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "installCommand": "",
+  "buildCommand": "",
+  "outputDirectory": "web",
+  "regions": ["fra1"],
+  "functions": {
+    "api/index.py": {
+      "maxDuration": 300,
+      "excludeFiles": "{web,tests,docs,exports,assets,ornek_veriler,scratch,data,projects,.venv}/**"
+    }
+  },
+  "rewrites": [
+    { "source": "/eel.js", "destination": "/cloud/eel.js" },
+    { "source": "/api/call", "destination": "/api/index" }
+  ]
+}

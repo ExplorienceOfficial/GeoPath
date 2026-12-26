@@ -11,7 +11,7 @@ import os
 import shutil
 import time
 
-CACHE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".cache")
+CACHE_DIR = os.environ.get("GEOPATH_CACHE_DIR") or os.path.join(os.path.dirname(os.path.abspath(__file__)), ".cache")
 DEFAULT_TTL = 86400  # 24 saat (saniye)
 
 

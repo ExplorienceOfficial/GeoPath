@@ -90,6 +90,7 @@ class Context:
 
 
 MODE_LABELS = {**LABELS, "manual": "Elle düzenlenen güzergâh"}
+# Masaüstü uygulamasının son analizi. Çok kullanıcılı sunucu her analize kendi sözlüğünü `last` ile verir.
 _LAST = {"ctx": None, "evs": {}, "strategy": None, "al": None}
 
 
@@ -476,7 +477,6 @@ def _legs(ctx, ev):
 
 def _assemble(ctx, ev, alts, strategy, cb):
     route, sta, ll = ev["route"], ev["sta"], ev["ll"]
-    _LAST["al"] = ev["al"]
     route["segments_coords"] = _legs(ctx, ev)
     route["lanes"] = [ctx.lanes] * len(route["segments_coords"])
     prof = _elevation_profile(ev)
@@ -638,7 +638,7 @@ def _choose(ctx, evs):
 # ── Genel arayüz ─────────────────────────────────────────────────────────
 
 def analyze(start, end, waypoints=None, season="auto", profile="balanced", road_class="auto", lanes=None,
-            slope_limit=None, ai_preferences=None, detailed_params=None, custom=(), progress=None):
+            slope_limit=None, ai_preferences=None, detailed_params=None, custom=(), progress=None, last=None):
     """Uçtan uca analiz. Kullanıcı hatalarında AnalysisError, veri hatasında DataUnavailable yükseltir."""
     cb = progress or (lambda msg, pct=None: None)
     ctx = _setup(start, end, waypoints, season, profile, road_class, lanes, slope_limit, ai_preferences,
@@ -660,18 +660,20 @@ def analyze(start, end, waypoints=None, season="auto", profile="balanced", road_
         raise AnalysisError("Bu iki nokta arasında geçilebilir koridor bulunamadı. Uçlardan biri su veya "
                             "yasak bölgeyle çevrili olabilir; noktayı kaydırıp tekrar deneyin.")
     best, alts, strategy = _choose(ctx, evs)
-    _LAST.update(ctx=ctx, evs=evs, strategy=strategy)
+    (_LAST if last is None else last).update(ctx=ctx, evs=evs, strategy=strategy, al=best["al"])
     out = _assemble(ctx, best, alts, strategy, cb)
     cb("✅ Analiz tamamlandı", 100)
     return out
 
 
-def select_alternative(mode, progress=None):
+def select_alternative(mode, progress=None, last=None):
     """Son analizin hesaplanmış başka bir seçeneğini asıl güzergâh yapar (veri indirilmez)."""
-    ctx, evs = _LAST["ctx"], _LAST["evs"]
+    last = _LAST if last is None else last
+    ctx, evs = last["ctx"], last["evs"]
     if ctx is None or mode not in evs:
         raise AnalysisError("Bu seçenek artık bellekte değil; analizi yeniden çalıştırın.")
-    return _assemble(ctx, evs[mode], [e for m, e in evs.items() if m != mode], _LAST["strategy"],
+    last["al"] = evs[mode]["al"]
+    return _assemble(ctx, evs[mode], [e for m, e in evs.items() if m != mode], last["strategy"],
                      progress or (lambda *a: None))
 
 
@@ -700,13 +702,14 @@ def _merge_edit(xy, axis, pis, ex, tol=3.0):
     return np.array(P), np.array(E, bool)
 
 
-def reevaluate(coords, progress=None):
+def reevaluate(coords, progress=None, last=None):
     """
     Kullanıcının elle düzenlediği hattı son analizin verileriyle yeniden tasarlar.
     Veri indirilmez; yatay/düşey tasarım, metraj ve maliyet baştan hesaplanır.
     """
     cb = progress or (lambda msg, pct=None: None)
-    ctx = _LAST["ctx"]
+    last = _LAST if last is None else last
+    ctx = last["ctx"]
     if ctx is None:
         raise AnalysisError("Önce bir analiz çalıştırın.")
     pts = [[float(a), float(b)] for a, b in coords]
@@ -716,11 +719,12 @@ def reevaluate(coords, progress=None):
     if any(not (s <= a <= n and w <= b <= e) for a, b in pts):
         raise AnalysisError("Güzergâh analiz edilen bölgenin dışına taşıyor. Duraklarla yeni analiz başlatın.")
     cb("📏 Düzenlenen güzergâh yeniden tasarlanıyor...", 40)
-    xy, last = ctx.utm.to_xy(pts), _LAST["al"]
-    P, ex = _merge_edit(xy, last["xy"], last["pis"], last["ex"])
+    xy, base = ctx.utm.to_xy(pts), last["al"]
+    P, ex = _merge_edit(xy, base["xy"], base["pis"], base["ex"])
     P, ex = alignment.make_feasible(P, ctx.V, ctx.std, ex=ex)
     al = alignment.build(P, ctx.V, ctx.std, ctx.utm, max(8.0, float(stations(P)[-1]) / 6000), ex)
     ev = _evaluate(ctx, al, "manual")
-    out = _assemble(ctx, ev, list(_LAST["evs"].values()), None, cb)
+    last["al"] = al
+    out = _assemble(ctx, ev, list(last["evs"].values()), None, cb)
     cb("✅ Güzergâh güncellendi", 100)
     return out

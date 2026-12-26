@@ -6,7 +6,9 @@ Kullanıcının birim fiyatları ve NASA FIRMS anahtarı bu bilgisayarda tutulur
 import json
 import os
 
-SETTINGS_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "settings.json")
+DATA_DIR = (os.environ.get("GEOPATH_DATA_DIR")
+            or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data"))
+SETTINGS_FILE = os.path.join(DATA_DIR, "settings.json")
 
 
 def load():

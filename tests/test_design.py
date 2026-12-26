@@ -452,3 +452,43 @@ def test_edit_keeps_untouched_part():
     # İlk 500 m aynen durur; 300'deki tutamaç yeni köşe üretmez, 700'deki eski PI kalkar.
     assert P.tolist() == [[0, 0], [200, 1], [400, 1], [500, 0], [750, 300], [1000, 0]]
     assert e.tolist() == [False, True, True, False, False, False]
+
+
+def test_web_function(fake_data, monkeypatch):
+    """api/index.py: akış, seçenekler, bellek boşken yeniden kurma, dışa aktarma ve hatalı istek."""
+    import gzip
+    import importlib.util
+    import io
+    import json
+    import os
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "api", "index.py")
+    spec = importlib.util.spec_from_file_location("geopath_web", path)
+    web = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(web)
+
+    def call(fn, *args, zipped=False):
+        body = json.dumps({"fn": fn, "args": args}).encode()
+        body = gzip.compress(body) if zipped else body
+        status = []
+        env = {"REQUEST_METHOD": "POST", "CONTENT_LENGTH": str(len(body)), "wsgi.input": io.BytesIO(body)}
+        out = b"".join(web.app(env, lambda s, h: status.append(s)))
+        if status[0] != "200 OK":
+            return status[0]
+        return [json.loads(x) for x in gzip.decompress(out).splitlines()]
+
+    req = {"args": [A, B, [], "auto", "balanced", "auto", None, None, None, None], "prices": None, "custom": []}
+    rows = call("analyze", req, zipped=True)
+    r = next(x["r"] for x in rows if "r" in x)
+    alts = [x["alt"] for x in rows if "alt" in x]
+    assert r["status"] == "success" and any("p" in x for x in rows)
+    assert {a["strategy_mode"] for a in alts} == {a["mode"] for a in r["alternatives"]}
+    # Başka bir sunucu örneğine düşen istek girdiden yeniden kurulur
+    web._sessions.clear()
+    again = call("select", req, r["strategy_mode"])[-1]["r"]
+    assert again["route"]["cost_million_tl"] == r["route"]["cost_million_tl"]
+    e = call("reevaluate", req, r["strategy_mode"], [[39.80, 32.80], [39.75, 32.80], [39.70, 32.86]])[-1]["r"]
+    assert e["strategy_mode"] == "manual"
+    for kind in web.EXPORTS:
+        assert call("export", kind, {**r, "start": A, "end": B})[0]["r"]["status"] == "ok", kind
+    assert call("analyze", {**req, "args": [A, A, []]})[-1]["r"]["status"] == "error"
+    assert call("__import__", "os").startswith("404")

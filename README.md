@@ -64,6 +64,19 @@ NASA FIRMS anahtarı da aynı ekrana girilir; anahtar yoksa katman "Alınamadı"
 
 Motorun çalışması, düzeltilen hatalar, ölçümler ve bilinen sınırlar: [docs/ALGORITMA.md](docs/ALGORITMA.md)
 
+## Web sürümü (Vercel)
+
+Masaüstü sürümüyle aynı motor ve arayüz Vercel'de de çalışır: `web/` statik sunulur, `api/index.py` analizi
+Python işlevi olarak yürütür, `web/cloud/eel.js` arayüzün çağrılarını HTTP'ye taşır.
+
+```
+vercel deploy --prod
+```
+
+- Projeler sunucuda saklanmaz; `.geopath` dosyası indirilir ve "Dosyadan aç" ile yüklenir. Birim fiyatlar tarayıcıda tutulur.
+- Yangın verisi için Vercel ortam değişkeni: `NASA_FIRMS_KEY`.
+- **Giriş ekranı güvenlik katmanı değildir:** hesaplar demo hesaplarıdır ve `/api/call` giriş denetlemez.
+
 ## Geliştirme
 
 ```bash
