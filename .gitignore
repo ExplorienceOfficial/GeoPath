@@ -1,9 +1,17 @@
 .venv/
+venv/
+env/
 __pycache__/
-*.pyc
+*.py[cod]
+*$py.class
 *.nbi
 *.nbc
 .pytest_cache/
+.vscode/
+.idea/
+dist/
+build/
+*.egg-info/
 
 # Çalışma zamanı verileri
 engine/.cache/
