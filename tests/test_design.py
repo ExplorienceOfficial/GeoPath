@@ -492,3 +492,24 @@ def test_web_function(fake_data, monkeypatch):
         assert call("export", kind, {**r, "start": A, "end": B})[0]["r"]["status"] == "ok", kind
     assert call("analyze", {**req, "args": [A, A, []]})[-1]["r"]["status"] == "error"
     assert call("__import__", "os").startswith("404")
+
+
+def test_osm_uses_next_server_when_first_hangs(monkeypatch):
+    import threading
+    from engine.real_data import osm
+    hang = threading.Event()
+
+    def fake(url, **kw):
+        if url == "a":
+            hang.wait(5)
+        if url == "b":
+            raise OSError("kapalı")
+        return {"elements": [url]}
+    monkeypatch.setattr(osm, "get_json", fake)
+    monkeypatch.setattr(osm, "OVERPASS_URLS", ["a", "b", "c"])
+    monkeypatch.setattr(osm, "HEDGE_S", 0.05)
+    assert osm._race(b"") == ["c"]
+    assert osm.OVERPASS_URLS == ["c", "a", "b"]
+    hang.set()
+    monkeypatch.setattr(osm, "get_json", lambda url, **kw: {"elements": []})
+    assert osm._race(b"") is None

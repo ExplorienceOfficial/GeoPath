@@ -7,6 +7,7 @@ import re
 import urllib.parse
 
 from engine.net import get_json
+from engine.real_data import osm
 
 _COORD = re.compile(r"^\s*(-?\d+(?:\.\d+)?)\s*[,; ]\s*(-?\d+(?:\.\d+)?)\s*$")
 
@@ -40,6 +41,15 @@ def search_address(query):
     return out
 
 
+def _first_answer(urls, body):
+    for i, url in enumerate(urls):
+        try:
+            return get_json(url, data=body, timeout=6, retries=0)
+        except Exception:
+            if i == len(urls) - 1:
+                raise
+
+
 def get_ai_strategy_questions(start, end):
     """Koridorda gerçekten dağ veya yerleşim varsa stratejik tercih sorar."""
     try:
@@ -68,7 +78,7 @@ def get_ai_strategy_questions(start, end):
         lng = sorted((start["lng"], end["lng"]))
         bb = f"{lat[0] - .01},{lng[0] - .01},{lat[1] + .01},{lng[1] + .01}"
         body = urllib.parse.urlencode({"data": f'[out:json][timeout:8];node["place"~"^(city|town|village)$"]({bb});out tags 40;'}).encode()
-        towns = get_json("https://overpass-api.de/api/interpreter", data=body, timeout=9, retries=0)["elements"]
+        towns = _first_answer(osm.OVERPASS_URLS[:2], body)["elements"]
         names = [t["tags"]["name"] for t in towns if t.get("tags", {}).get("name")]
     except Exception as e:
         print(f"[Ön tarama] yerleşim alınamadı: {e}")

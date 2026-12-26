@@ -8,6 +8,8 @@ Raster katmanlar (0–1) + vektör veriler (yol, akarsu, demiryolu) üretir.
 Poligonlar gerçekten doldurulur; multipolygon ilişkileri halkalara birleştirilir.
 """
 import math
+import queue
+import threading
 from collections import defaultdict
 
 import numpy as np
@@ -20,10 +22,11 @@ from engine.net import get_json
 
 OVERPASS_URLS = [
     "https://overpass-api.de/api/interpreter",
-    "https://lz4.overpass-api.de/api/interpreter",
     "https://overpass.kumi.systems/api/interpreter",
     "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
+    "https://lz4.overpass-api.de/api/interpreter",
 ]
+HEDGE_S = 12              # bu sürede yanıt gelmezse sıradaki sunucuya da sorulur
 CACHE_TTL = 7 * 86400
 
 ROAD_SIGNAL = {
@@ -74,6 +77,47 @@ def _build_query(bounds):
     return q
 
 
+def _fetch(url, body):
+    res = get_json(url, data=body, timeout=130, retries=0)
+    # Overpass zaman aşımında HTTP 200 + "remark" döner; eksik veriyi kabul etme.
+    if "remark" in res and "error" in res["remark"].lower():
+        raise RuntimeError(res["remark"])
+    if not res.get("elements"):
+        raise RuntimeError("boş yanıt")
+    return res["elements"]
+
+
+def _race(body, progress_cb=None):
+    """
+    Sunucuları sırayla dener; biri HEDGE_S içinde yanıt vermezse beklemeyi bırakmadan
+    sıradakine de sorar. İlk eksiksiz yanıt kullanılır, hiçbiri yanıtlamazsa None.
+    """
+    results, left, waiting = queue.SimpleQueue(), list(OVERPASS_URLS), 0
+
+    def job(url):
+        try:
+            results.put((url, _fetch(url, body), None))
+        except Exception as e:
+            results.put((url, None, e))
+    while left or waiting:
+        if left:
+            if progress_cb:
+                progress_cb("🌍 OpenStreetMap verisi indiriliyor..." if len(left) == len(OVERPASS_URLS)
+                            else "🌍 Yedek harita sunucusu deneniyor...")
+            threading.Thread(target=job, args=(left.pop(0),), daemon=True).start()
+            waiting += 1
+        try:
+            url, els, err = results.get(timeout=HEDGE_S if left else None)
+        except queue.Empty:
+            continue
+        waiting -= 1
+        if els:
+            OVERPASS_URLS.sort(key=lambda u: u != url)      # sonraki istek çalışan sunucudan başlar
+            return els
+        print(f"[OSM] Sunucu başarısız ({url}): {err}")
+    return None
+
+
 def _download(bounds, progress_cb=None):
     """Overpass yanıtını önbellekle birlikte getirir. (öğeler, bayat_mı)"""
     from urllib.parse import urlencode
@@ -81,22 +125,10 @@ def _download(bounds, progress_cb=None):
     if cached:
         return cached, False
     body = urlencode({"data": _build_query(bounds)}).encode()
-    for i, url in enumerate(OVERPASS_URLS):
-        try:
-            if progress_cb:
-                progress_cb("🌍 OpenStreetMap verisi indiriliyor..." if i == 0
-                            else "🌍 Yedek harita sunucusu deneniyor...")
-            res = get_json(url, data=body, timeout=130, retries=1)
-            # Overpass zaman aşımında HTTP 200 + "remark" döner; eksik veriyi kabul etme.
-            if "remark" in res and "error" in res["remark"].lower():
-                raise RuntimeError(res["remark"])
-            els = res.get("elements", [])
-            if not els:
-                raise RuntimeError("boş yanıt")
-            set_cache("osm4", bounds, els)
-            return els, False
-        except Exception as e:
-            print(f"[OSM] Sunucu başarısız ({url}): {e}")
+    els = _race(body, progress_cb)
+    if els:
+        set_cache("osm4", bounds, els)
+        return els, False
     stale = get_cache("osm4", bounds, ttl=None)
     if stale:
         print("[OSM] Sunuculara ulaşılamadı — eski önbellek kullanılıyor")

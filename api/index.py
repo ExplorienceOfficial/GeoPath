@@ -32,7 +32,10 @@ for _stream in (sys.stdout, sys.stderr):      # günlükteki Türkçe/simge çı
 
 from engine import auth, custom_layers, exporters, lookup, pipeline, settings, unit_prices  # noqa: E402
 from engine.export_landxml import generate_landxml, generate_station_report  # noqa: E402
+from engine.real_data import osm  # noqa: E402
 from engine.real_data.collector import DataUnavailable  # noqa: E402
+
+osm.HEDGE_S = 4               # bazı harita sunucuları barındırma adreslerine yanıt vermiyor
 
 MAX_BODY = 4_500_000          # Vercel istek sınırı
 MAX_JSON = 60_000_000         # açılmış gövde
