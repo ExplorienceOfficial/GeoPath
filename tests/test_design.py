@@ -498,6 +498,7 @@ def test_web_function(fake_data, monkeypatch):
 
 def test_osm_uses_next_server_when_first_hangs(monkeypatch):
     import threading
+    import urllib.error
     from engine.real_data import osm
     hang = threading.Event()
 
@@ -513,6 +514,16 @@ def test_osm_uses_next_server_when_first_hangs(monkeypatch):
     assert osm._race(b"") == ["c"]
     assert osm.OVERPASS_URLS == ["c", "a", "b"]
     hang.set()
+    monkeypatch.setattr(osm, "RETRY_WAIT_S", 0)
+    calls = []
+
+    def busy(url, **kw):                               # ilk turda hepsi yoğun, ikincide biri yanıtlıyor
+        calls.append(url)
+        if len(calls) <= 3:
+            raise urllib.error.HTTPError(url, 504, "yoğun", {}, None)
+        return {"elements": [1]}
+    monkeypatch.setattr(osm, "get_json", busy)
+    assert osm._race(b"") == [1] and len(calls) >= 4
     monkeypatch.setattr(osm, "get_json", lambda url, **kw: {"elements": []})
     assert osm._race(b"") is None
 

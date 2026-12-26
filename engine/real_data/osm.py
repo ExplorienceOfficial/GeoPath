@@ -10,6 +10,7 @@ Poligonlar gerçekten doldurulur; multipolygon ilişkileri halkalara birleştiri
 import math
 import queue
 import threading
+import time
 from collections import defaultdict
 
 import numpy as np
@@ -23,9 +24,11 @@ from engine.net import get_json
 OVERPASS_URLS = [
     "https://overpass-api.de/api/interpreter",
     "https://overpass.kumi.systems/api/interpreter",
+    "https://overpass.private.coffee/api/interpreter",
     "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
     "https://lz4.overpass-api.de/api/interpreter",
 ]
+RETRY_WAIT_S = 4          # bütün sunucular yoğunsa ikinci turdan önce beklenir
 HEDGE_S = 12              # bu sürede yanıt gelmezse sıradaki sunucuya da sorulur
 CACHE_TTL = 7 * 86400
 
@@ -90,9 +93,11 @@ def _fetch(url, body):
 def _race(body, progress_cb=None):
     """
     Sunucuları sırayla dener; biri HEDGE_S içinde yanıt vermezse beklemeyi bırakmadan
-    sıradakine de sorar. İlk eksiksiz yanıt kullanılır, hiçbiri yanıtlamazsa None.
+    sıradakine de sorar. İlk eksiksiz yanıt kullanılır. Hepsi başarısızsa, geçici hata
+    (yoğunluk, zaman aşımı) verenler bir kez daha denenir; yine olmazsa None.
     """
     results, left, waiting = queue.SimpleQueue(), list(OVERPASS_URLS), 0
+    busy, second = [], False
 
     def job(url):
         try:
@@ -115,6 +120,13 @@ def _race(body, progress_cb=None):
             OVERPASS_URLS.sort(key=lambda u: u != url)      # sonraki istek çalışan sunucudan başlar
             return els
         print(f"[OSM] Sunucu başarısız ({url}): {err}")
+        if getattr(err, "code", 0) in (429, 500, 502, 503, 504) or isinstance(err, RuntimeError):
+            busy.append(url)
+        if not left and not waiting and busy and not second:
+            second, left = True, list(busy)
+            if progress_cb:
+                progress_cb("🌍 Harita sunucuları yoğun, yeniden deneniyor...")
+            time.sleep(RETRY_WAIT_S)
     return None
 
 
