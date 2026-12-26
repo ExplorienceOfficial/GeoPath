@@ -133,6 +133,7 @@
         export_kmz: (d, p) => exportFile('kmz', d, p),
         export_dwg: (d, p) => exportFile('dxf', d, p),
         export_svg: (d, p) => exportFile('svg', d, p),
+        export_all: (project, p) => exportFile('zip', project, p),
         export_boq: p => exportFile('boq', report(), p),
         export_landxml_file: p => exportFile('landxml', report(), p),
         export_station_report: p => exportFile('report', report(), p),

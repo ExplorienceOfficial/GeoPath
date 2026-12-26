@@ -488,8 +488,10 @@ def test_web_function(fake_data, monkeypatch):
     assert again["route"]["cost_million_tl"] == r["route"]["cost_million_tl"]
     e = call("reevaluate", req, r["strategy_mode"], [[39.80, 32.80], [39.75, 32.80], [39.70, 32.86]])[-1]["r"]
     assert e["strategy_mode"] == "manual"
+    full = {**r, "start": A, "end": B}
     for kind in web.EXPORTS:
-        assert call("export", kind, {**r, "start": A, "end": B})[0]["r"]["status"] == "ok", kind
+        out = call("export", kind, {"start": A, "end": B, "waypoints": [], "result": r} if kind == "zip" else full)[0]["r"]
+        assert out["status"] == "ok", (kind, out)
     assert call("analyze", {**req, "args": [A, A, []]})[-1]["r"]["status"] == "error"
     assert call("__import__", "os").startswith("404")
 
@@ -513,3 +515,22 @@ def test_osm_uses_next_server_when_first_hangs(monkeypatch):
     hang.set()
     monkeypatch.setattr(osm, "get_json", lambda url, **kw: {"elements": []})
     assert osm._race(b"") is None
+
+
+def test_dxf_opens_on_the_drawing(fake_data, tmp_path):
+    """AutoCAD açılışında çizim görünmeli, Türkçe yazı tipi ve pafta bulunmalı."""
+    import ezdxf
+    from engine import exporters
+    r = pipeline.analyze(A, B)
+    doc = ezdxf.readfile(exporters.export_dxf({**r, "start": A, "end": B}, str(tmp_path / "a")))
+    assert not doc.audit().errors
+    x, y = doc.modelspace().query('LWPOLYLINE[layer=="EKSEN"]')[0].get_points("xy")[0]
+    view = doc.viewports.get("*Active")[0].dxf
+    assert abs(view.center.x - x) < view.height * 2 and abs(view.center.y - y) < view.height
+    assert doc.styles.get("Standard").dxf.font == "arial.ttf" and "PAFTA" in doc.layout_names()
+
+
+def test_runs_cover_whole_axis():
+    from engine.exporters import _runs
+    assert _runs([[2, 5], [7, 9]], 10) == [(0, 2, False), (2, 5, True), (5, 7, False), (7, 9, True)]
+    assert _runs(None, 4) == [(0, 3, False)] and _runs([[0, 3]], 4) == [(0, 3, True)]

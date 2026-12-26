@@ -145,6 +145,7 @@ def generate_station_report(route, horizontal_alignment, vertical_alignment,
         lines.append(f"\n  {'İSTASYON':<15} {'TİP':<18} {'UZUNLUK':<10} {'R (m)':<10} {'Δ (°)':<10} {'e (%)':<8} {'A':<8} {'DURUM':<10}")
         lines.append(f"  {'─' * 95}")
         
+        kept = [(c["start_m"], c["end_m"]) for c in horizontal_alignment.get("curves", []) if c.get("existing")]
         for elem in horizontal_alignment.get("elements", []):
             sta = f"{int(elem.get('start_station_m', 0) // 1000)}+{int(elem.get('start_station_m', 0) % 1000):03d}"
             etype = {
@@ -161,7 +162,8 @@ def generate_station_report(route, horizontal_alignment, vertical_alignment,
             A = f"{elem.get('A', '')}" if "spiral" in elem["type"] else ""
             status = ""
             if elem["type"] == "circular_curve":
-                status = "✓" if elem["R"] >= std["min_curve_radius_min"] * 0.995 else "✗"
+                status = ("mevcut yol" if any(a <= elem["start_station_m"] + elem["length_m"] / 2 <= b for a, b in kept)
+                          else "✓" if elem["R"] >= std["min_curve_radius_min"] * 0.995 else "✗")
             
             lines.append(f"  {sta:<15} {etype:<18} {length:<10} {R:<10} {delta:<10} {e:<8} {A:<8} {status:<10}")
     

@@ -17,14 +17,19 @@ import queue
 import sys
 import tempfile
 import threading
+import time
 import traceback
 import zlib
 from collections import OrderedDict
+from functools import partial
 
 _TMP = os.path.join(tempfile.gettempdir(), "geopath")     # Vercel'de yazılabilen tek yer
 os.environ.setdefault("GEOPATH_CACHE_DIR", os.path.join(_TMP, "cache"))
 os.environ.setdefault("GEOPATH_DATA_DIR", os.path.join(_TMP, "data"))
 os.environ.setdefault("NUMBA_CACHE_DIR", os.path.join(_TMP, "numba"))
+if hasattr(time, "tzset"):            # sunucu saati UTC; raporlarda Türkiye saati yazsın
+    os.environ["TZ"] = "TRT-3"
+    time.tzset()
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 for _stream in (sys.stdout, sys.stderr):      # günlükteki Türkçe/simge çıktısı analizi durdurmasın
     if hasattr(_stream, "reconfigure"):
@@ -92,18 +97,11 @@ HEAVY = {"analyze": _analyze, "select": _select, "reevaluate": _reevaluate}
 
 # ── Kısa işler ───────────────────────────────────────────────────────────
 
-def _text(builder):
-    def write(r, path):
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(builder(r["route"], r["horizontal_alignment"], r["vertical_alignment"], r["quality_gate"],
-                            r["road_class"]))
-        return path
-    return write
-
-
 EXPORTS = {"kmz": (exporters.export_kmz, ".kmz"), "dxf": (exporters.export_dxf, ".dxf"),
            "svg": (exporters.export_svg, ".svg"), "boq": (exporters.export_boq, ".csv"),
-           "landxml": (_text(generate_landxml), ".xml"), "report": (_text(generate_station_report), ".txt")}
+           "landxml": (partial(exporters.write_text, generate_landxml), ".xml"),
+           "report": (partial(exporters.write_text, generate_station_report), ".txt"),
+           "zip": (exporters.export_all, ".zip")}
 
 
 def _export(kind, data):

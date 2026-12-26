@@ -181,7 +181,8 @@ def clear_custom_data():
 def ask_save_path(default_name, extension, description):
     """Windows 'Farklı Kaydet' penceresi. İptalde None."""
     names = {".geopath": "GeoPath Projesi", ".kmz": "Google Earth KMZ", ".dxf": "AutoCAD DXF",
-             ".svg": "SVG Çizim", ".xml": "LandXML 1.2", ".txt": "Metin Raporu", ".csv": "Metraj Tablosu"}
+             ".svg": "SVG Çizim", ".xml": "LandXML 1.2", ".txt": "Metin Raporu", ".csv": "Metraj Tablosu",
+             ".zip": "ZIP Arşivi"}
     os.makedirs(PROJECTS_DIR, exist_ok=True)
     desktop = os.path.join(os.path.expanduser("~"), "Desktop")
     start = PROJECTS_DIR if extension == ".geopath" or not os.path.isdir(desktop) else desktop
@@ -294,6 +295,12 @@ def export_dwg(data, save_path):
 @eel.expose
 def export_svg(data, save_path):
     return _export(exporters.export_svg, data, save_path)
+
+
+@eel.expose
+def export_all(project, save_path):
+    """Bütün biçimler tek ZIP dosyasında."""
+    return _export(exporters.export_all, project, save_path)
 
 
 @eel.expose

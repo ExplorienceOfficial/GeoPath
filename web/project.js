@@ -1,6 +1,6 @@
 /* ═══════════════════════════════════════════════════════════════════
    GeoPath PRO — Proje Kaydet / Yükle / Dışa Aktarma Sistemi
-   Desteklenen Formatlar: .geopath, .kmz (Google Earth), .dxf (AutoCAD)
+   Desteklenen biçimler: .geopath, .pdf, .kmz, .dxf, .svg, .xml, .txt, .csv ve hepsi için .zip
    Kayıt konumu: Native Windows "Farklı Kaydet" diyaloğu ile kullanıcı seçer
    ═══════════════════════════════════════════════════════════════════ */
 
@@ -37,6 +37,11 @@ function initSaveDropdown() {
                 <span class="save-dd-desc">GeoPath Proje Dosyası</span>
             </div>
             <span class="save-dd-badge badge-primary">Varsayılan</span>
+        </div>
+        <div class="save-dd-item" data-format="pdf">
+            <div class="save-dd-icon"><span class="material-icons-round" style="color:#dc2626">picture_as_pdf</span></div>
+            <div class="save-dd-info"><span class="save-dd-title">.pdf</span>
+                <span class="save-dd-desc">Fizibilite Raporu</span></div>
         </div>
         <div class="save-dd-item" data-format="kmz" id="save-kmz">
             <div class="save-dd-icon">
@@ -90,8 +95,8 @@ function initSaveDropdown() {
                 <span class="material-icons-round" style="color:#0ea5e9">file_download</span>
             </div>
             <div class="save-dd-info">
-                <span class="save-dd-title">Tümünü Kaydet</span>
-                <span class="save-dd-desc">.geopath + .kmz + .dxf + .svg</span>
+                <span class="save-dd-title">Tümünü indir (.zip)</span>
+                <span class="save-dd-desc">Yukarıdaki dosyaların hepsi tek pakette</span>
             </div>
         </div>
     `;
@@ -138,180 +143,35 @@ document.addEventListener('DOMContentLoaded', () => {
 // FORMAT BAZLI KAYDETME
 // ═══════════════════════════════════════════
 
+const EXPORTS = {
+    geopath: ['.geopath', 'GeoPath Proje Dosyası', p => eel.save_project(buildProjectData(), p)()],
+    kmz: ['.kmz', 'Google Earth KMZ', p => eel.export_kmz(buildExportData(), p)()],
+    dwg: ['.dxf', 'AutoCAD DXF Çizim Dosyası', p => eel.export_dwg(buildExportData(), p)()],
+    svg: ['.svg', 'SVG Vektörel Çizim', p => eel.export_svg(buildExportData(), p)()],
+    landxml: ['.xml', 'LandXML 1.2', p => eel.export_landxml_file(p)()],
+    report: ['.txt', 'İstasyon Raporu', p => eel.export_station_report(p)()],
+    boq: ['.csv', 'Metraj ve Keşif Özeti', p => eel.export_boq(p)()],
+    all: ['.zip', 'Bütün biçimler (ZIP)', p => eel.export_all(buildProjectData(), p)()],
+};
+let exporting = false;
+
 async function handleSaveFormat(format) {
-    if (!window._lastAnalysisResult) {
-        toast('❌ Kaydedilecek analiz sonucu yok. Önce bir analiz yapın!', 'err');
-        return;
-    }
-    const defaultName = `GeoPath_${new Date().toISOString().slice(0, 10)}`;
-
-    switch (format) {
-        case 'geopath': await saveAsGeopath(defaultName); break;
-        case 'kmz':     await saveAsKMZ(defaultName);     break;
-        case 'dwg':     await saveAsDWG(defaultName);     break;
-        case 'svg':     await saveAsSVG(defaultName);     break;
-        case 'landxml': await saveText('.xml', 'LandXML 1.2', p => eel.export_landxml_file(p)()); break;
-        case 'report':  await saveText('.txt', 'İstasyon Raporu', p => eel.export_station_report(p)()); break;
-        case 'boq':     await saveText('.csv', 'Metraj ve Keşif Özeti', p => eel.export_boq(p)()); break;
-        case 'all':     await saveAllFormats(defaultName); break;
-    }
-}
-
-async function saveText(ext, label, run) {
-    const p = await eel.ask_save_path(`GeoPath_${new Date().toISOString().slice(0, 10)}`, ext, label)();
-    if (!p) return;
-    const r = await run(p);
-    toast(r.status === 'ok' ? `✅ Kaydedildi: ${r.filename}` : `❌ ${r.error}`, r.status === 'ok' ? 'ok' : 'err', 6000);
-}
-
-// ═══════════════════════════════════════════
-// .GEOPATH KAYDET
-// ═══════════════════════════════════════════
-
-async function saveAsGeopath(defaultName) {
+    if (!window._lastAnalysisResult) { toast('Kaydedilecek sonuç yok. Önce bir analiz yapın.', 'err'); return; }
+    if (format === 'pdf') return exportPDF();
+    if (exporting) { toast('Önceki dosya hazırlanıyor, biraz bekleyin.', 'inf'); return; }
+    const [ext, label, run] = EXPORTS[format];
+    exporting = true;
     try {
-        toast('📂 Kaydet konumu seçiliyor...', 'inf');
-        const savePath = await eel.ask_save_path(defaultName, '.geopath', 'GeoPath Proje Dosyası')();
-        if (!savePath) { toast('⚠️ İptal edildi', 'inf'); return; }
-
-        toast('💾 Kaydediliyor...', 'inf');
-        const res = await eel.save_project(buildProjectData(), savePath)();
-        if (res.status === 'ok') {
-            toast(`✅ Kaydedildi: ${savePath.split(/[/\\]/).pop()}`, 'ok');
-        } else {
-            toast(`❌ Hata: ${res.error}`, 'err');
-        }
-    } catch (err) {
-        console.error('[Geopath Save]', err);
-        toast('❌ .geopath kaydetme hatası', 'err');
-    }
-}
-
-// ═══════════════════════════════════════════
-// .KMZ KAYDET (Google Earth)
-// ═══════════════════════════════════════════
-
-async function saveAsKMZ(defaultName) {
-    try {
-        toast('📂 Kaydet konumu seçiliyor...', 'inf');
-        const savePath = await eel.ask_save_path(defaultName, '.kmz', 'Google Earth KMZ')();
-        if (!savePath) { toast('⚠️ İptal edildi', 'inf'); return; }
-
-        toast('🌍 KMZ oluşturuluyor...', 'inf');
-        const res = await eel.export_kmz(buildExportData(), savePath)();
-        if (res.status === 'ok') {
-            toast(`✅ Google Earth dosyası kaydedildi: ${savePath.split(/[/\\]/).pop()}`, 'ok');
-        } else {
-            toast(`❌ KMZ hatası: ${res.error}`, 'err');
-        }
-    } catch (err) {
-        console.error('[KMZ Export]', err);
-        toast('❌ .kmz kaydetme hatası', 'err');
-    }
-}
-
-// ═══════════════════════════════════════════
-// .DWG KAYDET (AutoCAD)
-// ═══════════════════════════════════════════
-
-async function saveAsDWG(defaultName) {
-    try {
-        toast('📂 Kaydet konumu seçiliyor...', 'inf');
-        const savePath = await eel.ask_save_path(defaultName, '.dxf', 'AutoCAD DXF Çizim Dosyası')();
-        if (!savePath) { toast('⚠️ İptal edildi', 'inf'); return; }
-
-        toast('📐 DXF oluşturuluyor...', 'inf');
-        const res = await eel.export_dwg(buildExportData(), savePath)();
-        if (res.status === 'ok') {
-            toast(`✅ AutoCAD dosyası kaydedildi: ${savePath.split(/[/\\]/).pop()}`, 'ok');
-        } else {
-            toast(`❌ DXF hatası: ${res.error}`, 'err');
-        }
-    } catch (err) {
-        console.error('[DWG Export]', err);
-        toast('❌ .dxf kaydetme hatası', 'err');
-    }
-}
-
-// ═══════════════════════════════════════════
-// .SVG KAYDET (Vektörel)
-// ═══════════════════════════════════════════
-
-async function saveAsSVG(defaultName) {
-    try {
-        toast('📂 Kaydet konumu seçiliyor...', 'inf');
-        const savePath = await eel.ask_save_path(defaultName, '.svg', 'SVG Vektörel Çizim')();
-        if (!savePath) { toast('⚠️ İptal edildi', 'inf'); return; }
-
-        toast('🎨 SVG oluşturuluyor...', 'inf');
-        const res = await eel.export_svg(buildExportData(), savePath)();
-        if (res.status === 'ok') {
-            toast(`✅ SVG dosyası kaydedildi: ${savePath.split(/[/\\]/).pop()}`, 'ok');
-        } else {
-            toast(`❌ SVG hatası: ${res.error}`, 'err');
-        }
-    } catch (err) {
-        console.error('[SVG Export]', err);
-        toast('❌ .svg kaydetme hatası', 'err');
-    }
-}
-
-// ═══════════════════════════════════════════
-// TÜMÜ KAYDET — Her format için ayrı diyalog
-// ═══════════════════════════════════════════
-
-async function saveAllFormats(defaultName) {
-    let successCount = 0;
-    let errors = [];
-
-    // 1. .geopath
-    const pathGeo = await eel.ask_save_path(defaultName, '.geopath', '1/4 — GeoPath Proje Dosyası')();
-    if (pathGeo) {
-        try {
-            const r = await eel.save_project(buildProjectData(), pathGeo)();
-            if (r.status === 'ok') successCount++;
-            else errors.push('.geopath: ' + r.error);
-        } catch(e) { errors.push('.geopath: ' + e.message); }
-    }
-
-    // 2. .kmz
-    const pathKmz = await eel.ask_save_path(defaultName, '.kmz', '2/4 — Google Earth KMZ')();
-    if (pathKmz) {
-        try {
-            const r = await eel.export_kmz(buildExportData(), pathKmz)();
-            if (r.status === 'ok') successCount++;
-            else errors.push('.kmz: ' + r.error);
-        } catch(e) { errors.push('.kmz: ' + e.message); }
-    }
-
-    // 3. .dxf
-    const pathDwg = await eel.ask_save_path(defaultName, '.dxf', '3/4 — AutoCAD DXF')();
-    if (pathDwg) {
-        try {
-            const r = await eel.export_dwg(buildExportData(), pathDwg)();
-            if (r.status === 'ok') successCount++;
-            else errors.push('.dxf: ' + r.error);
-        } catch(e) { errors.push('.dxf: ' + e.message); }
-    }
-
-    // 4. .svg
-    const pathSvg = await eel.ask_save_path(defaultName, '.svg', '4/4 — SVG Vektörel')();
-    if (pathSvg) {
-        try {
-            const r = await eel.export_svg(buildExportData(), pathSvg)();
-            if (r.status === 'ok') successCount++;
-            else errors.push('.svg: ' + r.error);
-        } catch(e) { errors.push('.svg: ' + e.message); }
-    }
-
-    if (successCount === 4) {
-        toast('✅ Tüm formatlar başarıyla kaydedildi!', 'ok');
-    } else if (successCount > 0) {
-        toast(`⚠️ ${successCount} format kaydedildi.${errors.length ? ' Hata: ' + errors.join(', ') : ''}`, 'inf');
-    } else if (errors.length) {
-        toast(`❌ Kaydedilemedi: ${errors.join(', ')}`, 'err');
-    }
-    // successCount=0 ve errors=[] ise kullanıcı hepsini iptal etti, sessiz kal
+        const path = await eel.ask_save_path(`GeoPath_${new Date().toISOString().slice(0, 10)}`, ext, label)();
+        if (!path) return;
+        toast(`${label} hazırlanıyor...`, 'inf');
+        const r = await run(path);
+        if (r.status === 'ok') toast(`✅ Kaydedildi: ${String(r.path || path).split(/[/\\]/).pop()}`, 'ok', 6000);
+        else if (r.status !== 'cancelled') toast(`${label} oluşturulamadı: ${r.error}`, 'err', 7000);
+    } catch (e) {
+        console.error('[Dışa aktarma]', format, e);
+        toast(`${label} oluşturulamadı: ${e?.message || 'bağlantı hatası'}`, 'err', 7000);
+    } finally { exporting = false; }
 }
 
 // ═══════════════════════════════════════════
@@ -333,16 +193,11 @@ function buildProjectData() {
 }
 
 function buildExportData() {
-    return {
-        start: window._lastStart,
-        end: window._lastEnd,
-        waypoints: window._lastWaypoints || [],
-        route: window._lastAnalysisResult.route,
-        risk_report: window._lastAnalysisResult.risk_report,
-        cost_data: window._lastAnalysisResult.cost_data,
-        structures: window._lastAnalysisResult.structures,
-        elevation_profile: window._lastAnalysisResult.elevation_profile,
-    };
+    const r = window._lastAnalysisResult;
+    const keys = ['route', 'risk_report', 'cost_data', 'structures', 'elevation_profile', 'horizontal_alignment', 'vertical_alignment',
+        'junctions', 'alternatives', 'road_spans', 'earthworks', 'road_class_label', 'design_speed', 'mode_label'];
+    return { start: window._lastStart, end: window._lastEnd, waypoints: window._lastWaypoints || [],
+        ...Object.fromEntries(keys.map(k => [k, r[k]])) };
 }
 
 // ═══════════════════════════════════════════
@@ -358,7 +213,7 @@ async function saveCurrentProject() {
             toast('Kaydedilecek analiz sonucu yok', 'err');
             return;
         }
-        await saveAsGeopath(`GeoPath_${new Date().toISOString().slice(0, 10)}`);
+        await handleSaveFormat('geopath');
     }
 }
 

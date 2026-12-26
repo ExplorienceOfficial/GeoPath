@@ -1,446 +1,244 @@
 /* ═══════════════════════════════════════════════════════════════
-   GeoPath PRO — Editorial Screen-First Dashboard PDF
-   Apple/Meta Standards (Landscape, Card-based, Turkish Full Support)
+   GeoPath PRO — PDF Fizibilite Raporu (A4 yatay)
+   Harita ve boykesit ekran görüntüsü değildir: analiz sonucundan
+   yeniden çizilir, bu yüzden pencere boyutundan etkilenmez.
    ═══════════════════════════════════════════════════════════════ */
+(function () {
+    const CDN = 'https://cdnjs.cloudflare.com/ajax/libs/';
+    const FONT = 'Roboto';
+    const FONTS = [['Roboto-Regular.ttf', 'normal'], ['Roboto-Medium.ttf', 'bold']];
+    const COL = { text: [15, 23, 42], muted: [100, 116, 139], line: [226, 232, 240], soft: [248, 250, 252], old: [37, 99, 180],
+        fresh: [234, 88, 12], tunnel: [126, 34, 206], bridge: [13, 148, 136], ground: [120, 113, 108], bad: [220, 38, 38], warn: [217, 119, 6] };
+    const PW = 297, PH = 210, M = 14, W = PW - 2 * M, TOP = 30;
+    const nf = (v, d = 0) => v == null || !isFinite(v) ? '—' : Number(v).toLocaleString('tr-TR', { minimumFractionDigits: d, maximumFractionDigits: d });
+    const sta = m => `${Math.floor(m / 1000)}+${String(Math.floor(m % 1000)).padStart(3, '0')}`;
+    // Rapor fontunda emoji ve ok simgeleri yok
+    const clean = s => String(s ?? '').replace(/→/g, '-').replace(/[\p{Extended_Pictographic}\u{FE0F}✓✗]/gu, '').replace(/\s+/g, ' ').trim();
+    const css = c => `rgb(${c.join(',')})`;
+    let fontData = null, running = false;
 
-async function exportPDF() {
-    const r = window._lastAnalysisResult;
-    if (!r || r.status !== 'success') {
-        toast('❌ Önce bir analiz yapın!', 'err');
-        return;
+    function script(src) {
+        return new Promise((ok, no) => {
+            const s = Object.assign(document.createElement('script'), { src, onload: ok });
+            s.onerror = () => { s.remove(); no(new Error('PDF bileşeni indirilemedi. İnternet bağlantısını kontrol edin.')); };
+            document.head.appendChild(s);
+        });
+    }
+    async function load() {
+        if (!window.jspdf) await script(CDN + 'jspdf/2.5.1/jspdf.umd.min.js');
+        if (!window.jspdf.jsPDF.API.autoTable) await script(CDN + 'jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js');
+        fontData ||= await Promise.all(FONTS.map(async ([file]) => {
+            const r = await fetch(`${CDN}pdfmake/0.2.7/fonts/Roboto/${file}`);
+            if (!r.ok) throw new Error('Rapor yazı tipi indirilemedi.');
+            const bytes = new Uint8Array(await r.arrayBuffer());
+            let s = '';
+            for (let i = 0; i < bytes.length; i += 8192) s += String.fromCharCode(...bytes.subarray(i, i + 8192));
+            return btoa(s);
+        }));
     }
 
-    if (typeof window.jspdf === 'undefined') {
-        toast('📄 PDF motoru yükleniyor...', 'inf');
-        await loadScript('https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js');
-        await loadScript('https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js');
-        await loadScript('https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js');
+    // Eksenin mevcut/yeni parçaları: [başlangıç, bitiş, mevcut_mu]
+    function runs(r) {
+        const n = r.route.coords.length, out = [];
+        let at = 0;
+        for (const [a, b] of r.road_spans || []) {
+            if (a > at) out.push([at, a, false]);
+            out.push([a, b, true]);
+            at = b;
+        }
+        if (at < n - 1) out.push([at, n - 1, false]);
+        return out;
     }
 
-    toast('📄 Türkçe Fontlar Yükleniyor...', 'inf');
-    
-    try {
-        const { jsPDF } = window.jspdf;
-        const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
-        
-        // ── TÜRKÇE FONT YÜKLEMESİ (Noto Sans — Tam Latin Extended) ──
-        await loadTurkishFonts(doc);
-
-        toast('📸 Görseller hazırlanıyor...', 'inf');
-
-        // ── GÖRSELLERİ ÖNCEDEN YAKALA (Sayfa oluşturma sırasında gecikme olmasın) ──
-        let mapImgData = null;
-        let epImgData = null;
-        
-        try {
-            const mapEl = document.getElementById('map');
-            if (mapEl) {
-                const canvas = await html2canvas(mapEl, { useCORS: true, logging: false, scale: 2 });
-                mapImgData = canvas.toDataURL('image/jpeg', 0.9);
-            }
-        } catch(e) { console.warn('Harita görüntüsü alınamadı', e); }
-        
-        try {
-            const epCanvas = document.getElementById('ep-canvas');
-            if (epCanvas && epCanvas.width > 0) {
-                epImgData = epCanvas.toDataURL('image/png');
-            }
-        } catch(e) { console.warn('Eğim grafiği alınamadı', e); }
-
-        toast('📄 Kurumsal rapor oluşturuluyor...', 'inf');
-        
-        const PW = 297, PH = 210;
-        const ML = 16, MR = 16, MT = 16, MB = 16;
-        const CW = PW - ML - MR;
-        const FONT = 'NotoSans';
-
-        // Colors
-        const C_BG = [248, 250, 252];
-        const C_CARD = [255, 255, 255];
-        const C_TEXT = [15, 23, 42];
-        const C_MUTED = [100, 116, 139];
-        const C_ACCENT = [14, 165, 233];
-        const C_GREEN = [22, 163, 74];
-        const C_RED = [220, 38, 38];
-        const C_BORDER = [226, 232, 240];
-
-        // ═══════════════════════════════════════
-        // YARDIMCI FONKSİYONLAR
-        // ═══════════════════════════════════════
-        const drawHeader = (activeSection) => {
-            doc.setFillColor(...C_BG);
-            doc.rect(0, 0, PW, PH, 'F');
-            
-            doc.setFont(FONT, 'bold'); doc.setFontSize(10); doc.setTextColor(...C_TEXT);
-            doc.text('GEOPATH PRO', ML, MT);
-            
-            doc.setFont(FONT, 'normal'); doc.setTextColor(...C_MUTED);
-            doc.text(`| ${new Date().toLocaleDateString('tr-TR')} Rapor`, ML + 28, MT);
-
-            const nav = ['GENEL', 'MÜHENDİSLİK', 'VERİ & RİSK'];
-            let nx = PW - MR;
-            for (let i = nav.length - 1; i >= 0; i--) {
-                const section = nav[i];
-                doc.setFontSize(8);
-                doc.setFont(FONT, section === activeSection ? 'bold' : 'normal');
-                doc.setTextColor(...(section === activeSection ? C_ACCENT : C_MUTED));
-                const tw = doc.getTextWidth(section);
-                nx -= tw;
-                doc.text(section, nx, MT);
-                if (i > 0) { nx -= 6; doc.setFont(FONT, 'normal'); doc.setTextColor(...C_BORDER); doc.text('/', nx, MT); nx -= 3; }
-            }
-            doc.setDrawColor(...C_BORDER); doc.setLineWidth(0.3);
-            doc.line(ML, MT + 4, PW - MR, MT + 4);
+    // Harita karolarını kendi tuvalimize çizer. Karo gelmezse rota yine de çizilir.
+    async function mapImage(r, w, h) {
+        const cv = Object.assign(document.createElement('canvas'), { width: w, height: h }), g = cv.getContext('2d');
+        const all = [r.route.coords, ...(r.alternatives || []).map(a => a.coords)].flat();
+        const px = (p, z) => {
+            const n = 256 * 2 ** z, s = Math.sin(p[0] * Math.PI / 180);
+            return [(p[1] + 180) / 360 * n, (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * n];
         };
-
-        const drawFooter = (pageNum) => {
-            doc.setDrawColor(...C_BORDER); doc.setLineWidth(0.3);
-            doc.line(ML, PH - MB - 4, PW - MR, PH - MB - 4);
-            doc.setFont(FONT, 'bold'); doc.setFontSize(8); doc.setTextColor(...C_MUTED);
-            doc.text('ÖN FİZİBİLİTE — KESİN PROJE YERİNE GEÇMEZ', ML, PH - MB + 2);
-            doc.text(`SAYFA ${pageNum}`, PW - MR, PH - MB + 2, { align: 'right' });
+        const box = z => {
+            let a = [Infinity, Infinity], b = [-Infinity, -Infinity];
+            for (const p of all) { const q = px(p, z); a = [Math.min(a[0], q[0]), Math.min(a[1], q[1])]; b = [Math.max(b[0], q[0]), Math.max(b[1], q[1])]; }
+            return [a, b];
         };
-
-        const drawCard = (x, y, w, h) => {
-            doc.setFillColor(...C_CARD);
-            doc.roundedRect(x, y, w, h, 3, 3, 'F');
-            doc.setDrawColor(...C_BORDER); doc.setLineWidth(0.3);
-            doc.roundedRect(x, y, w, h, 3, 3, 'S');
+        let z = 16;
+        while (z > 5) { const [a, b] = box(z); if (b[0] - a[0] < w * 0.86 && b[1] - a[1] < h * 0.86) break; z--; }
+        const [a, b] = box(z), ox = (a[0] + b[0] - w) / 2, oy = (a[1] + b[1] - h) / 2;
+        g.fillStyle = '#eef2f5'; g.fillRect(0, 0, w, h);
+        const jobs = [];
+        for (let x = Math.floor(ox / 256); x * 256 < ox + w; x++) for (let y = Math.floor(oy / 256); y * 256 < oy + h; y++) {
+            jobs.push(new Promise(done => {
+                const im = new Image(), t = setTimeout(done, 8000);
+                im.crossOrigin = 'anonymous';
+                im.onload = () => { clearTimeout(t); g.drawImage(im, Math.round(x * 256 - ox), Math.round(y * 256 - oy)); done(); };
+                im.onerror = () => { clearTimeout(t); done(); };
+                im.src = `https://tile.openstreetmap.org/${z}/${x}/${y}.png`;
+            }));
+        }
+        await Promise.all(jobs);
+        g.fillStyle = 'rgba(255,255,255,.28)'; g.fillRect(0, 0, w, h);
+        const path = (pts, color, width, dash = []) => {
+            g.beginPath();
+            pts.forEach((p, i) => { const q = px(p, z); g[i ? 'lineTo' : 'moveTo'](q[0] - ox, q[1] - oy); });
+            Object.assign(g, { strokeStyle: color, lineWidth: width, lineJoin: 'round', lineCap: 'round' });
+            g.setLineDash(dash); g.stroke(); g.setLineDash([]);
         };
-
-        const drawMetricCard = (x, y, w, h, title, value, unit, progressPct = null, isBad = false) => {
-            drawCard(x, y, w, h);
-            doc.setFont(FONT, 'bold'); doc.setFontSize(7); doc.setTextColor(...C_MUTED);
-            doc.text(String(title).toUpperCase(), x + 6, y + 8);
-            doc.setFont(FONT, 'bold'); doc.setFontSize(18); doc.setTextColor(...C_TEXT);
-            const valStr = String(value);
-            doc.text(valStr, x + 6, y + 18);
-            const vW = doc.getTextWidth(valStr);
-            doc.setFont(FONT, 'normal'); doc.setFontSize(9); doc.setTextColor(...C_MUTED);
-            doc.text(String(unit), x + 6 + vW + 1, y + 18);
-            if (progressPct !== null) {
-                const barY = y + h - 6, barW = w - 12;
-                doc.setFillColor(...C_BORDER); doc.rect(x + 6, barY, barW, 1.5, 'F');
-                doc.setFillColor(...(isBad ? C_RED : C_GREEN)); doc.rect(x + 6, barY, (progressPct / 100) * barW, 1.5, 'F');
-            }
-        };
-
-        const rt = r.route;
-        const cd = r.cost_data;
-        const rpt = r.risk_report;
-
-        // ══════════════════════════════════════════════════
-        // SAYFA 1: GENEL BAKIŞ + HARİTA GÖRSELİ
-        // ══════════════════════════════════════════════════
-        let pageNum = 1;
-        drawHeader('GENEL');
-        
-        doc.setFont(FONT, 'bold'); doc.setFontSize(18); doc.setTextColor(...C_TEXT);
-        doc.text('Proje Yönetici Özeti', ML, MT + 16);
-
-        // Sol kolon: Metrik kartları
-        const col1W = 75;
-        let cY = MT + 24;
-        
-        if (cd) { drawMetricCard(ML, cY, col1W, 28, 'TOPLAM YATIRIM', cd.grand_total, 'Milyon ₺', 100, false); cY += 32; }
-        if (rt) { drawMetricCard(ML, cY, col1W, 28, 'GÜZERGAH MESAFESİ', rt.distance_km?.toFixed(2) || '0', 'km', rt.distance_km ? Math.min(100, (rt.distance_km/100)*100) : 0, false); cY += 32; }
-        if (rpt) { drawMetricCard(ML, cY, col1W, 28, 'RİSK SKORU', rpt.overall_risk, '/ 100', rpt.overall_risk, rpt.overall_risk > 60); }
-
-        // Sağ kolon: HARİTA GÖRSELİ
-        const col2X = ML + col1W + 8;
-        const col2W = CW - col1W - 8;
-        const mapCardH = PH - MT - MB - 36;
-        drawCard(col2X, MT + 24, col2W, mapCardH);
-        doc.setFont(FONT, 'bold'); doc.setFontSize(9); doc.setTextColor(...C_MUTED);
-        doc.text('Şekil 1: Coğrafi Güzergah Dağılımı', col2X + 6, MT + 31);
-
-        if (mapImgData) {
-            const imgPadding = 4;
-            const imgW = col2W - imgPadding * 2;
-            const imgH = mapCardH - 16;
-            doc.addImage(mapImgData, 'JPEG', col2X + imgPadding, MT + 34, imgW, imgH);
-        } else {
-            doc.setFont(FONT, 'normal'); doc.setFontSize(10); doc.setTextColor(...C_MUTED);
-            doc.text('Harita görüntüsü alınamadı', col2X + col2W/2, MT + 70, { align: 'center' });
-        }
-
-        drawFooter(pageNum);
-
-        // ══════════════════════════════════════════════════
-        // SAYFA 2: MALİYET TABLOSU + EĞİM PROFİLİ
-        // ══════════════════════════════════════════════════
-        pageNum++;
-        doc.addPage();
-        drawHeader('GENEL');
-
-        doc.setFont(FONT, 'bold'); doc.setFontSize(18); doc.setTextColor(...C_TEXT);
-        doc.text('Maliyet Yapısı ve Topografik Profil', ML, MT + 16);
-
-        // Sol: Maliyet Tablosu
-        const costCardW = (CW - 8) * 0.55;
-        drawCard(ML, MT + 24, costCardW, PH - MT - MB - 36);
-        doc.setFont(FONT, 'bold'); doc.setFontSize(10); doc.setTextColor(...C_TEXT);
-        doc.text('Yatırım Maliyet Dağılımı', ML + 6, MT + 32);
-
-        if (cd && cd.items && cd.items.length) {
-            const tableRows = cd.items.map(i => {
-                const pct = ((parseFloat(i.total) / parseFloat(cd.grand_total)) * 100).toFixed(1);
-                return [i.name, `${i.unit}`, `${i.total}`, `%${pct}`];
-            });
-
-            doc.autoTable({
-                startY: MT + 38,
-                margin: { left: ML + 6, right: PW - ML - costCardW + 6 },
-                tableWidth: costCardW - 12,
-                head: [['Harcama Kalemi', 'Birim Fiyat', 'Toplam (M₺)', 'Pay']],
-                body: tableRows,
-                foot: [['TOPLAM', '', `${cd.grand_total} M₺`, '']],
-                theme: 'plain',
-                styles: { font: FONT, fontSize: 8.5, cellPadding: 3.5, textColor: C_TEXT },
-                headStyles: { font: FONT, fontStyle: 'bold', fontSize: 8, textColor: C_MUTED },
-                footStyles: { font: FONT, fontStyle: 'bold', fontSize: 9, fillColor: [240, 243, 248], textColor: C_TEXT },
-                alternateRowStyles: { fillColor: [250, 251, 252] },
-                columnStyles: {
-                    0: { fontStyle: 'bold', cellWidth: 'auto' },
-                    1: { halign: 'right', cellWidth: 25 },
-                    2: { halign: 'right', cellWidth: 28, fontStyle: 'bold' },
-                    3: { halign: 'right', cellWidth: 18 }
-                },
-                didDrawCell: (data) => {
-                    if (data.section === 'head' || data.section === 'body') {
-                        doc.setDrawColor(240, 243, 248); doc.setLineWidth(0.2);
-                        doc.line(data.cell.x, data.cell.y + data.cell.height, data.cell.x + data.cell.width, data.cell.y + data.cell.height);
-                    }
-                }
-            });
-        }
-
-        // Sağ: Eğim Profili Görseli
-        const epCardX = ML + costCardW + 8;
-        const epCardW = CW - costCardW - 8;
-        drawCard(epCardX, MT + 24, epCardW, PH - MT - MB - 36);
-        doc.setFont(FONT, 'bold'); doc.setFontSize(9); doc.setTextColor(...C_MUTED);
-        doc.text('Şekil 2: Topografik Yükseklik Profili', epCardX + 6, MT + 31);
-
-        if (epImgData) {
-            const imgW = epCardW - 8;
-            const imgH = (PH - MT - MB - 36) - 16;
-            doc.addImage(epImgData, 'PNG', epCardX + 4, MT + 36, imgW, imgH);
-        } else {
-            doc.setFont(FONT, 'normal'); doc.setFontSize(10); doc.setTextColor(...C_MUTED);
-            doc.text('Eğim profili mevcut değil', epCardX + epCardW/2, MT + 70, { align: 'center' });
-        }
-
-        drawFooter(pageNum);
-
-        // ══════════════════════════════════════════════════
-        // SAYFA 3: MÜHENDİSLİK STANDARTLARI
-        // ══════════════════════════════════════════════════
-        pageNum++;
-        doc.addPage();
-        drawHeader('MÜHENDİSLİK');
-        
-        doc.setFont(FONT, 'bold'); doc.setFontSize(18); doc.setTextColor(...C_TEXT);
-        doc.text('Mühendislik Standartları ve Uygunluk', ML, MT + 16);
-
-        const ew = (CW - 8) / 2;
-        drawCard(ML, MT + 24, ew, 110);
-        doc.setFont(FONT, 'bold'); doc.setFontSize(10); doc.setTextColor(...C_TEXT);
-        doc.text('Geometrik Doğrulama', ML + 6, MT + 32);
-
-        let ey = MT + 42;
-        const eRow = (lbl, val, bad = false) => {
-            doc.setFont(FONT, 'bold'); doc.setFontSize(8); doc.setTextColor(...C_MUTED);
-            doc.text(lbl, ML + 6, ey);
-            doc.setFont(FONT, 'bold'); doc.setFontSize(9); doc.setTextColor(...(bad ? C_RED : C_TEXT));
-            doc.text(String(val), ML + ew - 6, ey, { align: 'right' });
-            ey += 10;
-        };
-
-        if (r.horizontal_alignment) {
-            const h = r.horizontal_alignment;
-            eRow('Yatay Kurp Sayısı', h.curve_count ?? '-');
-            eRow('Minimum Kurp Yarıçapı', `${h.min_radius} m`, h.feasibility?.violations?.length > 0);
-            eRow('Maks. Defleksiyon Açısı', `${h.max_deflection}°`, h.max_deflection > 120);
-        }
-        if (r.vertical_alignment) {
-            const v = r.vertical_alignment;
-            eRow('Düşey Aliyman (VPI)', v.vpi_count ?? '-');
-            eRow('Maksimum Boyuna Eğim', `%${v.max_grade_pct?.toFixed(1)}`, v.max_grade_pct > v.grade_limit_pct + 0.05);
-            eRow('Tepe / Vadi Kurpları', `${v.crest_count} / ${v.sag_count}`);
-        }
-        if (rt) {
-            eRow('Arazinin En Dik Eğimi', `%${rt.terrain_max_slope_pct}`);
-            eRow('Toplam Tırmanma', `${rt.total_ascent_m ?? '-'} m`);
-        }
-        
-        // Sağ kart: Fizibilite Sorunları
-        const rightX = ML + ew + 8;
-        drawCard(rightX, MT + 24, ew, 110);
-        doc.setFont(FONT, 'bold'); doc.setFontSize(10); doc.setTextColor(...C_TEXT);
-        doc.text('Fizibilite Sorunları Logu', rightX + 6, MT + 32);
-
-        let issues = [];
-        if (r.horizontal_alignment?.feasibility?.violations) issues = issues.concat(r.horizontal_alignment.feasibility.violations);
-        if (r.vertical_alignment?.feasibility?.violations) issues = issues.concat(r.vertical_alignment.feasibility.violations);
-        if (r.risk_report?.categories) {
-            r.risk_report.categories.forEach(c => {
-                if (c.level === 'Yüksek' || c.level === 'Kritik') issues.push(`Risk: ${c.name} — ${c.desc}`);
-            });
-        }
-
-        if (issues.length === 0) {
-            doc.setFont(FONT, 'bold'); doc.setFontSize(9); doc.setTextColor(...C_GREEN);
-            doc.text('✓ Tüm mühendislik standartları karşılanmıştır.', rightX + 6, MT + 44);
-        } else {
-            let ry = MT + 44;
-            issues.slice(0, 8).forEach(iss => {
-                doc.setFillColor(...C_RED);
-                doc.circle(rightX + 8, ry - 1.5, 1.5, 'F');
-                doc.setFont(FONT, 'normal'); doc.setFontSize(8.5); doc.setTextColor(...C_TEXT);
-                const lns = doc.splitTextToSize(String(iss), ew - 16);
-                doc.text(lns, rightX + 12, ry);
-                ry += lns.length * 5 + 4;
-            });
-        }
-
-        // Risk notu (alt kart)
-        if (rpt) {
-            drawCard(ML, MT + 140, CW, 38);
-            const gradeColors = { A: C_GREEN, B: [106, 168, 79], C: [234, 179, 8], D: [230, 113, 0], E: C_RED, F: [122, 12, 12] };
-            const gc = gradeColors[rpt.grade] || C_MUTED;
-            doc.setFillColor(...gc);
-            doc.roundedRect(ML + 6, MT + 146, 14, 14, 2, 2, 'F');
-            doc.setFont(FONT, 'bold'); doc.setFontSize(14); doc.setTextColor(255, 255, 255);
-            doc.text(rpt.grade, ML + 13, MT + 155, { align: 'center' });
-
-            doc.setFont(FONT, 'bold'); doc.setFontSize(11); doc.setTextColor(...C_TEXT);
-            doc.text(`Proje Fizibilite Notu: ${rpt.grade_label}`, ML + 24, MT + 152);
-            doc.setFont(FONT, 'normal'); doc.setFontSize(9); doc.setTextColor(...C_MUTED);
-            doc.text(`Ağırlıklı Risk Skoru: ${rpt.overall_risk}/100`, ML + 24, MT + 158);
-
-            if (rpt.summary) {
-                doc.setFont(FONT, 'normal'); doc.setFontSize(8); doc.setTextColor(...C_TEXT);
-                const summaryLines = doc.splitTextToSize(rpt.summary, CW - 60);
-                doc.text(summaryLines.slice(0, 2), ML + 24, MT + 166);
-            }
-        }
-
-        drawFooter(pageNum);
-
-        // ══════════════════════════════════════════════════
-        // SAYFA 4: VERİ KAYNAKLARI
-        // ══════════════════════════════════════════════════
-        pageNum++;
-        doc.addPage();
-        drawHeader('VERİ & RİSK');
-
-        doc.setFont(FONT, 'bold'); doc.setFontSize(18); doc.setTextColor(...C_TEXT);
-        doc.text('Mekansal Veri Kaynakları ve Güvenilirlik', ML, MT + 16);
-
-        drawCard(ML, MT + 24, CW, PH - MT - MB - 36);
-        
-        if (r.data_sources) {
-            const srcMap = { elevation: 'Sayısal Yükseklik Modeli (DEM)', slope: 'Eğim Sınıflandırması', hydrology: 'Hidrolojik Şebeke', settlement: 'Meskun Mahaller', vegetation: 'Bitki Örtüsü', landcover: 'Arazi Örtüsü', seismic: 'Sismik Aktivite', seismic_usgs: 'USGS Deprem', seismic_afad: 'AFAD Deprem', soil: 'Zemin ve Jeoloji', fire: 'Termal Anomaliler (Yangın)', road_network: 'Karayolu Ağı' };
-            
-            const srcRows = Object.entries(r.data_sources).map(([k, v]) => {
-                const isSynth = /tahmin|sabit orta/.test(String(v));
-                const isDis = String(v).includes('Alınamadı');
-                let cat = isSynth ? 'Tahmin' : isDis ? 'Alınamadı' : 'Kurumsal CBS Servisi';
-                return [srcMap[k] || k, v, cat];
-            });
-
-            doc.autoTable({
-                startY: MT + 30,
-                margin: { left: ML + 6, right: PW - MR - 6 },
-                tableWidth: CW - 12,
-                head: [['Coğrafi Katman', 'Sağlayıcı Detayı', 'Servis Durumu']],
-                body: srcRows,
-                theme: 'plain',
-                styles: { font: FONT, fontSize: 8.5, cellPadding: 4, textColor: C_TEXT },
-                headStyles: { font: FONT, fontStyle: 'bold', fontSize: 8, textColor: C_MUTED },
-                alternateRowStyles: { fillColor: [250, 251, 252] },
-                columnStyles: {
-                    0: { fontStyle: 'bold', cellWidth: 55 },
-                    1: { cellWidth: 'auto' },
-                    2: { cellWidth: 40, halign: 'center', fontStyle: 'bold' }
-                },
-                didDrawCell: (data) => {
-                    if (data.section === 'head' || data.section === 'body') {
-                        doc.setDrawColor(240, 243, 248); doc.setLineWidth(0.2);
-                        doc.line(data.cell.x, data.cell.y + data.cell.height, data.cell.x + data.cell.width, data.cell.y + data.cell.height);
-                    }
-                    if (data.section === 'body' && data.column.index === 2) {
-                        const txt = data.cell.text.join('');
-                        const clr = txt.includes('Kurumsal') ? C_GREEN : txt.includes('Alınamadı') ? C_RED : [230, 113, 0];
-                        data.doc.setTextColor(...clr);
-                    }
-                }
-            });
-        }
-
-        drawFooter(pageNum);
-
-        // ── KAYDET ──
-        const nowStr = new Date().toISOString().slice(0, 10);
-        doc.save(`GeoPath_Fizibilite_Raporu_${nowStr}.pdf`);
-        toast('✅ Kurumsal PDF raporu başarıyla indirildi!', 'ok');
-
-    } catch (err) {
-        console.error('PDF Export hatası:', err);
-        toast(`PDF hatası: ${err.message}`, 'err');
+        (r.alternatives || []).forEach(o => path(o.coords, '#64748b', 4, [10, 9]));
+        const c = r.route.coords;
+        path(c, '#fff', 13);
+        runs(r).forEach(([i, j, old]) => path(c.slice(i, j + 1), css(old ? COL.old : COL.fresh), 8));
+        [[c[0], '#15803d', 'A'], [c[c.length - 1], '#b91c1c', 'B']].forEach(([p, color, t]) => {
+            const q = px(p, z), x = q[0] - ox, y = q[1] - oy;
+            g.beginPath(); g.arc(x, y, 17, 0, 7); g.fillStyle = color; g.fill(); g.strokeStyle = '#fff'; g.lineWidth = 4; g.stroke();
+            Object.assign(g, { fillStyle: '#fff', font: 'bold 19px sans-serif', textAlign: 'center', textBaseline: 'middle' }); g.fillText(t, x, y + 1);
+        });
+        return cv.toDataURL('image/jpeg', 0.88);
     }
-}
 
-// ══════════════════════════════════════════════════
-// TÜRKÇE FONT YÜKLEYİCİ (Noto Sans — Google Fonts)
-// ══════════════════════════════════════════════════
-// Noto Sans, Google tarafından sunulan ve ç, ş, ğ, ı, ö, ü, İ, Ş, Ğ, Ç, Ö, Ü
-// dahil Latin Extended-A/B gliflerini %100 barındıran açık kaynak bir fonttur.
-async function loadTurkishFonts(doc) {
-    const loadFont = async (url, vfsName, fontName, fontStyle) => {
-        try {
-            const res = await fetch(url);
-            if (!res.ok) throw new Error(`Font HTTP ${res.status}`);
-            const blob = await res.blob();
-            const b64 = await new Promise(resolve => {
-                const reader = new FileReader();
-                reader.onload = () => resolve(reader.result.split(',')[1]);
-                reader.readAsDataURL(blob);
+    function build(r, map, mapSize) {
+        const doc = new window.jspdf.jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4', compress: true });
+        FONTS.forEach(([file, style], i) => { doc.addFileToVFS(file, fontData[i]); doc.addFont(file, FONT, style); });
+        const R = r.route, C = r.cost_data, H = r.horizontal_alignment, V = r.vertical_alignment, Q = r.quality_gate || {}, K = r.risk_report || {};
+        const put = (t, x, y, size = 9, color = COL.text, bold = false, opt = {}) => {
+            doc.setFont(FONT, bold ? 'bold' : 'normal'); doc.setFontSize(size); doc.setTextColor(...color); doc.text(t, x, y, opt);
+        };
+        const title = (t, first) => { if (!first) doc.addPage(); put(t, M, TOP - 4, 16, COL.text, true); };
+        const table = (o) => {
+            doc.autoTable({ theme: 'plain', margin: { left: M, right: M, top: TOP, bottom: 18 }, rowPageBreak: 'avoid', ...o,
+                styles: { font: FONT, fontSize: 8.5, cellPadding: { top: 1.7, bottom: 1.7, left: 2, right: 2 }, textColor: COL.text, lineColor: COL.line, lineWidth: { bottom: 0.2 }, ...o.styles },
+                headStyles: { font: FONT, fontStyle: 'bold', fontSize: 8, textColor: COL.muted, fillColor: COL.soft },
+                footStyles: { font: FONT, fontStyle: 'bold', textColor: COL.text, fillColor: COL.soft } });
+            return doc.lastAutoTable.finalY;
+        };
+        const right = (...cols) => Object.fromEntries(cols.map(c => [c, { halign: 'right' }]));
+        // autoTable başlığı sütun hizasını almaz
+        const heads = (names, ...r) => [names.map((content, i) => ({ content, styles: { halign: r.includes(i) ? 'right' : 'left' } }))];
+        const legend = (x, y, items) => items.forEach(([c, t]) => {
+            doc.setFillColor(...c); doc.rect(x, y - 1.6, 6, 1.6, 'F'); put(t, x + 7.5, y, 8, COL.muted); x += 13 + doc.getTextWidth(t);
+        });
+
+        // ── 1. Özet ──
+        title('Güzergâh fizibilite özeti', true);
+        const left = 74;
+        const facts = [['Tahmini maliyet', `${nf(C.grand_total)} M₺`], ['Uzunluk', `${nf(R.distance_km, 2)} km`],
+            ['Mevcut yol / yeni yol', `${nf(R.on_road_km, 1)} / ${nf(R.off_road_km, 1)} km`], ['En büyük eğim', `%${nf(R.max_slope_pct, 1)}`],
+            ['Risk', `${nf(K.overall_risk)}/100 · ${K.grade || ''} ${clean(K.grade_label)}`],
+            ['İnşaat süresi', r.construction ? `${nf(r.construction.adjusted_months ?? r.construction.total_months)} ay` : '—']];
+        facts.forEach(([l, v], i) => {
+            const y = TOP + 6 + i * 19.5;
+            put(l, M, y, 8.5, COL.muted); put(v, M, y + 7, i < 2 ? 17 : 12.5, COL.text, true);
+            doc.setDrawColor(...COL.line); doc.setLineWidth(0.2); doc.line(M, y + 11, M + left - 6, y + 11);
+        });
+        put(doc.splitTextToSize(`${clean(r.mode_label)} · ${clean(r.road_class_label)} · ${nf(r.design_speed)} km/sa · ${R.lanes?.[0] ?? '—'} şerit`, left - 6), M, TOP + 124, 8.5, COL.muted);
+        const mw = W - left, mh = mw * mapSize[1] / mapSize[0];
+        doc.addImage(map, 'JPEG', M + left, TOP, mw, mh);
+        put('Harita: © OpenStreetMap katkıcıları (ODbL)', PW - M - 1.5, TOP + mh - 1.5, 6.5, COL.text, false, { align: 'right' });
+        legend(M + left, TOP + mh + 6, [[COL.old, 'Mevcut yol'], [COL.fresh, 'Yeni yol'], [COL.muted, 'Diğer seçenekler']]);
+
+        // ── 2. Seçenekler ve maliyet ──
+        title('Seçenekler ve maliyet');
+        const best = r.strategy?.recommended_mode;
+        const own = { mode: r.strategy_mode, label: r.mode_label, cost_million_tl: C.grand_total, distance_km: R.distance_km, max_slope_pct: R.max_slope_pct, on_road_km: R.on_road_km };
+        const opts = [own, ...(r.alternatives || [])];
+        let y = table({ startY: TOP, head: heads(['Seçenek', 'Maliyet (M₺)', 'Uzunluk (km)', 'En büyük eğim', 'Durum'], 1, 2, 3),
+            body: opts.map((o, i) => [clean(o.label), nf(o.cost_million_tl), nf(o.distance_km, 1), `%${nf(o.max_slope_pct, 1)}`,
+                [i ? '' : 'Bu rapor', o.mode === best ? 'Önerilen' : ''].filter(Boolean).join(' · ')]), columnStyles: right(1, 2, 3) });
+        y = table({ startY: y + 7, head: heads(['Maliyet kalemi', 'Dayanak', 'Tutar (M₺)', 'Pay'], 2, 3),
+            body: C.items.map(i => [clean(i.name), clean(i.info), nf(i.total, 1), `%${nf(i.total / C.grand_total * 100, 1)}`]),
+            foot: [['Toplam', '', { content: nf(C.grand_total, 1), styles: { halign: 'right' } }, '']], showFoot: 'lastPage',
+            columnStyles: { 0: { cellWidth: 68, fontStyle: 'bold' }, 2: { halign: 'right', cellWidth: 26 }, 3: { halign: 'right', cellWidth: 18 } } });
+
+        // ── 3. Boykesit ──
+        title('Boykesit ve sanat yapıları');
+        const P = r.elevation_profile || [];
+        if (P.length > 1) {
+            const x0 = M + 14, w = W - 14, y0 = TOP + 4, h = 74, L = P[P.length - 1].km;
+            const z = P.flatMap(p => [p.elev, p.road_elev ?? p.elev]);
+            const span = Math.max(20, z.reduce((a, b) => Math.max(a, b)) - z.reduce((a, b) => Math.min(a, b)));
+            const step = [5, 10, 20, 50, 100, 200, 500].find(s => span / s <= 7) || 1000;
+            const lo = Math.floor(z.reduce((a, b) => Math.min(a, b)) / step) * step, hi = Math.ceil(z.reduce((a, b) => Math.max(a, b)) / step) * step;
+            const X = km => x0 + km / L * w, Y = v => y0 + h - (v - lo) / (hi - lo) * h;
+            doc.setLineWidth(0.15); doc.setDrawColor(...COL.line);
+            for (let v = lo; v <= hi; v += step) { doc.line(x0, Y(v), x0 + w, Y(v)); put(`${nf(v)} m`, x0 - 1.5, Y(v) + 1, 7, COL.muted, false, { align: 'right' }); }
+            const ks = [0.5, 1, 2, 5, 10, 20, 50].find(s => L / s <= 14) || 100;
+            for (let k = 0; k <= L; k += ks) { doc.line(X(k), y0, X(k), y0 + h); put(`${nf(k, ks < 1 ? 1 : 0)} km`, X(k), y0 + h + 4, 7, COL.muted, false, { align: 'center' }); }
+            const draw = (get, color, width) => {
+                doc.setLineWidth(width);
+                for (let i = 1; i < P.length; i++) { doc.setDrawColor(...color(P[i])); doc.line(X(P[i - 1].km), Y(get(P[i - 1])), X(P[i].km), Y(get(P[i]))); }
+            };
+            draw(p => p.elev, () => COL.ground, 0.25);
+            draw(p => p.road_elev ?? p.elev, p => p.existing ? COL.old : COL.fresh, 0.6);
+            (r.structures || []).filter(s => s.start_km != null).forEach(s => {
+                doc.setFillColor(...(s.type === 'tunnel' ? COL.tunnel : COL.bridge)); doc.rect(X(s.start_km), y0 + h - 1.6, Math.max(0.5, X(s.end_km) - X(s.start_km)), 1.6, 'F');
             });
-            doc.addFileToVFS(vfsName, b64);
-            doc.addFont(vfsName, fontName, fontStyle);
-            return true;
-        } catch(e) {
-            console.warn(`Font yüklenemedi: ${vfsName}`, e);
-            return false;
+            legend(x0, y0 + h + 10, [[COL.ground, 'Arazi'], [COL.old, 'Mevcut yol kotu'], [COL.fresh, 'Yeni yol kotu'], [COL.tunnel, 'Tünel'], [COL.bridge, 'Köprü']]);
+            y = y0 + h + 15;
+        } else y = TOP;
+        const S = r.structures || [];
+        table({ startY: y, head: heads(['Sanat yapısı', 'Km', 'Boy (m)', 'Tutar (M₺)', 'Durum'], 2, 3),
+            body: S.length ? S.map(s => [clean(s.title), s.start_m != null ? sta(s.start_m) : nf(s.km, 2), nf(s.length_m), s.existing ? '—' : nf(s.cost_million_tl, 1), s.existing ? 'Mevcut' : 'Yeni'])
+                : [['Bu güzergâhta tünel veya köprü yok.', '', '', '', '']], columnStyles: right(2, 3) });
+
+        // ── 4. Mühendislik ──
+        title('Geometri ve denetimler');
+        const cf = V.cut_fill || {};
+        y = table({ startY: TOP, body: [
+            ['Yatay kurp sayısı', nf(H.curve_count), 'En küçük kurp (yeni / mevcut yol)', `${nf(H.min_radius || null)} / ${nf(R.existing_min_radius || null)} m`],
+            ['Düşey kurp (tepe / vadi)', `${nf(V.crest_count)} / ${nf(V.sag_count)}`, 'Eğim sınırı', `%${nf(V.grade_limit_pct, 1)}`],
+            ['Yarma', `${nf(cf.total_cut_m3)} m³`, 'Dolgu', `${nf(cf.total_fill_m3)} m³`],
+            ['Toplam tırmanma / iniş', `${nf(R.total_ascent_m)} / ${nf(R.total_descent_m)} m`, 'Güvenlik puanı', `${nf(R.safety_score)}/100`]],
+            columnStyles: { 0: { textColor: COL.muted }, 1: { fontStyle: 'bold' }, 2: { textColor: COL.muted }, 3: { fontStyle: 'bold' } } });
+        const found = [], seen = new Set();
+        const add = (level, list) => (list || []).forEach(x => {
+            const t = clean(x.title || x), d = clean([x.note || x.detail, x.action].filter(Boolean).join(' '));
+            if (t && !seen.has(t)) { seen.add(t); found.push([level, t, d]); }
+        });
+        add('Kritik', Q.blockers); add('Kritik', H.feasibility?.violations); add('Kritik', V.feasibility?.violations);
+        add('Önemli', Q.majors); add('Uyarı', H.feasibility?.warnings); add('Uyarı', V.feasibility?.warnings);
+        table({ startY: y + 7, head: heads(['Düzey', 'Bulgu', 'Açıklama']),
+            body: found.length ? found.slice(0, 25) : [['', 'Denetimlerde sorun bulunmadı.', '']],
+            columnStyles: { 0: { cellWidth: 20, fontStyle: 'bold' }, 1: { cellWidth: 92 } },
+            didParseCell: d => { if (d.section === 'body' && d.column.index === 0) d.cell.styles.textColor = d.cell.raw === 'Kritik' ? COL.bad : d.cell.raw === 'Önemli' ? COL.warn : COL.muted; } });
+        if (found.length > 25) put(`${found.length - 25} bulgu daha var; tam liste uygulamadadır.`, M, doc.lastAutoTable.finalY + 5, 8, COL.muted);
+
+        // ── 5. Risk ve veri ──
+        title('Riskler, veri kaynakları ve varsayımlar');
+        y = table({ startY: TOP, head: heads(['Risk', 'Puan', 'Düzey', 'Açıklama'], 1),
+            body: (K.categories || []).map(c => [clean(c.name), nf(c.score), clean(c.level), clean(c.desc)]), columnStyles: { 0: { cellWidth: 52, fontStyle: 'bold' }, 1: { halign: 'right', cellWidth: 16 }, 2: { cellWidth: 22 } } });
+        const names = { elevation: 'Yükseklik', slope: 'Arazi eğimi', hydrology: 'Su', settlement: 'Yerleşim', vegetation: 'Bitki örtüsü', landcover: 'Arazi örtüsü', seismic: 'Deprem tehlikesi',
+            seismic_usgs: 'USGS deprem kataloğu', seismic_afad: 'AFAD deprem kataloğu', soil: 'Zemin', fire: 'Yangın', road_network: 'Yol ağı' };
+        y = table({ startY: y + 7, head: heads(['Veri', 'Kaynak']), body: Object.entries(r.data_sources || {}).map(([k, v]) => [names[k] || k, clean(v)]),
+            columnStyles: { 0: { cellWidth: 52, fontStyle: 'bold' } } });
+        const notes = [...(r.assumptions || []), 'Birim fiyatlar ve zemin katmanı varsayım veya tahmindir.'];
+        table({ startY: y + 7, pageBreak: 'avoid', head: heads(['Varsayımlar']), body: notes.map(n => [clean(n)]) });
+
+        const n = doc.getNumberOfPages(), date = clean(r.timestamp) || new Date().toLocaleDateString('tr-TR');
+        for (let i = 1; i <= n; i++) {
+            doc.setPage(i);
+            put('GeoPath PRO', M, 13, 10, COL.text, true); put(date, PW - M, 13, 8.5, COL.muted, false, { align: 'right' });
+            doc.setDrawColor(...COL.line); doc.setLineWidth(0.3); doc.line(M, 16.5, PW - M, 16.5); doc.line(M, PH - 13, PW - M, PH - 13);
+            put('Ön fizibilite raporudur; kesin proje yerine geçmez.', M, PH - 8, 8, COL.muted); put(`${i} / ${n}`, PW - M, PH - 8, 8, COL.muted, false, { align: 'right' });
         }
+        doc.setProperties({ title: 'GeoPath fizibilite raporu', creator: 'GeoPath PRO' });
+        return doc;
+    }
+
+    window.buildReportPDF = async r => { await load(); const size = [1500, 1000]; return build(r, await mapImage(r, ...size), size); };
+    window.exportPDF = async function () {
+        const r = window._lastAnalysisResult;
+        if (r?.status !== 'success') { toast('Önce bir analiz yapın.', 'err'); return; }
+        if (running) return;
+        running = true;
+        toast('PDF raporu hazırlanıyor...', 'inf');
+        try {
+            const doc = await window.buildReportPDF(r), name = `GeoPath_Rapor_${new Date().toISOString().slice(0, 10)}.pdf`;
+            doc.save(name);
+            toast(`✅ Kaydedildi: ${name}`, 'ok', 6000);
+        } catch (e) {
+            console.error('[PDF]', e);
+            toast(`PDF oluşturulamadı: ${e.message}`, 'err', 7000);
+        } finally { running = false; }
     };
-
-    // Noto Sans: Google Fonts'un sunduğu en kapsamlı Latin Extended font ailesi
-    const NOTO_BASE = 'https://cdn.jsdelivr.net/gh/google/fonts@main/ofl/notosans';
-    
-    let ok = await loadFont(`${NOTO_BASE}/NotoSans-Regular.ttf`, 'NotoSans-Regular.ttf', 'NotoSans', 'normal');
-    if (!ok) {
-        // Fallback: pdfmake Roboto
-        ok = await loadFont('https://cdnjs.cloudflare.com/ajax/libs/pdfmake/0.2.7/fonts/Roboto/Roboto-Regular.ttf', 'Roboto-Regular.ttf', 'NotoSans', 'normal');
-    }
-
-    let ok2 = await loadFont(`${NOTO_BASE}/NotoSans-Bold.ttf`, 'NotoSans-Bold.ttf', 'NotoSans', 'bold');
-    if (!ok2) {
-        await loadFont('https://cdnjs.cloudflare.com/ajax/libs/pdfmake/0.2.7/fonts/Roboto/Roboto-Medium.ttf', 'Roboto-Medium.ttf', 'NotoSans', 'bold');
-    }
-    
-    doc.setFont('NotoSans');
-}
-
-function loadScript(src) {
-    return new Promise((resolve, reject) => {
-        if (document.querySelector(`script[src="${src}"]`)) { resolve(); return; }
-        const s = document.createElement('script');
-        s.src = src;
-        s.onload = resolve;
-        s.onerror = reject;
-        document.head.appendChild(s);
-    });
-}
+})();
