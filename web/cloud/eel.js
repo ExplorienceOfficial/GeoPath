@@ -15,7 +15,7 @@
     function call(fn, args = [], onAlt) {
         return new Promise(async (resolve, reject) => {
             try {
-                const res = await fetch('/api/call', { method: 'POST', body: await gzip(JSON.stringify({ fn, args })) });
+                const res = await fetch('/api/call', { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: await gzip(JSON.stringify({ fn, args })) });
                 if (!res.ok) throw new Error(`Sunucu hatası (${res.status})`);
                 const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
                 let buf = '', done = false;
